@@ -1,0 +1,8 @@
+{
+  "description": "A video call app where friends study together in a shared virtual study room with a pomodoro timer.",
+  "entry": "client/dist/index.html",
+  "name": "いっしょに勉強ビデオ通話",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "itusiyonimian-qiang-bideotong-hua"
+}

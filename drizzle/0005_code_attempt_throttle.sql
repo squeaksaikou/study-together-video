@@ -1,0 +1,5 @@
+CREATE TABLE code_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);

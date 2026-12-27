@@ -1,0 +1,77 @@
+@import url('https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@400;500;700;800&display=swap');
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+  --font-sans: "M PLUS Rounded 1c", "Hiragino Maru Gothic ProN", system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #141b36;
+  --surface: #232c4f;
+  --surface-2: #2b3560;
+  --text: #f5eedd;
+  --dim: #b9bede;
+  --border: rgba(245, 238, 221, 0.16);
+  --accent: #ffb454;
+  --on-accent: #3a2403;
+  --sage: #8fce9b;
+  --danger: #ff7a6b;
+  --radius: 16px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+body {
+  font-family: var(--font-sans);
+  background: var(--bg);
+  color: var(--text);
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}
+
+@keyframes lamp-glow {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(255, 180, 84, 0.9), 0 0 22px rgba(255, 180, 84, 0.45); }
+  50% { box-shadow: 0 0 0 2px rgba(255, 180, 84, 0.9), 0 0 34px rgba(255, 180, 84, 0.7); }
+}
+.speaking-ring {
+  animation: lamp-glow 1.2s ease-in-out infinite;
+}
+
+@keyframes float-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.float-in {
+  animation: float-in 0.45s ease both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .speaking-ring, .float-in { animation: none; }
+}
