@@ -1,0 +1,846 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>いっしょに勉強ビデオ通話｜夕暮れ自習室</title>
+<meta name="description" content="友達と同じ部屋に入って、いっしょに勉強している感じでビデオ通話できるアプリ。部屋番号を教え合って入室できます。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@400;700;800&display=swap" rel="stylesheet">
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+:root{--bg:#141b36;--surface:#232c4f;--surface2:#2b3560;--text:#f5eedd;--dim:#b9bede;--border:rgba(245,238,221,.16);--accent:#ffb454;--on-accent:#3a2403;--sage:#8fce9b;--danger:#ff7a6b}
+*{box-sizing:border-box}html,body{margin:0;padding:0}
+body{font-family:"M PLUS Rounded 1c","Hiragino Maru Gothic ProN",system-ui,sans-serif;background:var(--bg);color:var(--text);min-height:100dvh}
+button{font-family:inherit;cursor:pointer;border:none}
+input{font-family:inherit}
+.bg{position:fixed;inset:0;background:
+ radial-gradient(ellipse 60% 45% at 78% 18%,rgba(255,180,84,.55),transparent 60%),
+ radial-gradient(ellipse 50% 40% at 15% 30%,rgba(255,122,107,.35),transparent 60%),
+ linear-gradient(180deg,#2a2a5e 0%,#4a3566 38%,#8a4a5e 62%,#141b36 100%);z-index:-2}
+.bg::after{content:"";position:absolute;inset:0;background:
+ repeating-linear-gradient(90deg,transparent 0 118px,rgba(16,22,46,.55) 118px 126px),
+ linear-gradient(180deg,transparent 55%,rgba(16,22,46,.75));}
+.hidden{display:none!important}
+/* lobby */
+#lobby{min-height:100dvh;display:flex;flex-direction:column;justify-content:flex-end;max-width:36rem;margin:0 auto;padding:4rem 1rem calc(1.5rem + env(safe-area-inset-bottom))}
+.kicker{color:var(--accent);font-weight:800;font-size:.9rem;margin:0}
+h1{font-size:1.9rem;line-height:1.3;margin:.3rem 0}
+.lead{color:#e8e2d2;font-size:.92rem;line-height:1.7;margin:.4rem 0 1rem}
+.card{background:rgba(26,33,66,.92);border-radius:1.5rem;padding:1rem;box-shadow:0 20px 50px rgba(0,0,0,.45);backdrop-filter:blur(8px)}
+label{display:block;font-size:.75rem;font-weight:800;color:var(--dim);margin:.8rem 0 .3rem}
+label:first-child{margin-top:0}
+input[type=text],input[type=tel]{width:100%;border-radius:1rem;border:1px solid var(--border);background:#121833;color:var(--text);padding:.8rem 1rem;font-size:1rem;outline:none}
+input:focus{border-color:var(--accent)}
+#roomCode{font-size:1.6rem;font-weight:800;letter-spacing:.35em;text-align:center}
+.row{display:flex;gap:.5rem}.row>*{flex:1}
+.btn{border-radius:1rem;padding:.8rem 1rem;font-weight:800;font-size:.95rem;background:var(--surface2);color:var(--text)}
+.btn:disabled{opacity:.45;cursor:default}
+.btn-accent{background:var(--accent);color:var(--on-accent);width:100%;padding:1rem;font-size:1.1rem;margin-top:.8rem;box-shadow:0 8px 30px rgba(255,180,84,.35)}
+.btn-dashed{width:100%;margin-top:.5rem;background:transparent;border:2px dashed var(--accent);color:var(--accent);padding:.8rem;border-radius:1rem;font-weight:800;font-size:1rem}
+.toggle-off{background:#3a2030!important;color:var(--danger)!important}
+.err{color:var(--danger);font-size:.88rem;margin:.4rem 0 0}
+.notice{color:var(--sage);font-size:.88rem;font-weight:700;margin:.4rem 0 0}
+.small{font-size:.75rem;color:var(--dim);text-align:center;margin:.6rem 0 0;line-height:1.6}
+/* room */
+#room{display:flex;flex-direction:column;height:100dvh}
+header{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;padding:.6rem 1rem .4rem}
+.title{font-weight:800;font-size:.95rem}
+.count{font-size:.75rem;color:var(--dim)}
+.chip{display:flex;align-items:center;gap:.4rem;background:rgba(26,33,66,.9);border-radius:999px;padding:.4rem .8rem;font-weight:800;color:var(--text);font-size:.9rem}
+.chip .code{letter-spacing:.2em}
+.timer{margin-left:auto;display:flex;align-items:center;gap:.7rem;background:rgba(26,33,66,.9);border-radius:1.4rem;padding:.4rem .9rem .4rem .5rem}
+.ring{position:relative;width:3.4rem;height:3.4rem}
+.ring svg{transform:rotate(-90deg);width:100%;height:100%}
+.ring span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:.68rem;font-weight:800;font-variant-numeric:tabular-nums}
+.timer-mode{font-weight:800;font-size:.9rem}
+.timer-btns{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.25rem}
+.pill{border-radius:999px;padding:.3rem .65rem;font-size:.75rem;font-weight:800;background:var(--surface2);color:var(--text)}
+.pill.focus{background:var(--accent);color:var(--on-accent)}
+.pill.break{background:var(--sage);color:#12351a}
+#mediaError{margin:0 1rem .4rem;background:rgba(58,32,48,.92);color:#ffc9c2;border-radius:1rem;padding:.6rem 1rem;font-size:.88rem;display:flex;gap:.5rem;align-items:center}
+#mediaError span{flex:1}
+main{flex:1;min-height:0;display:flex;gap:.75rem;padding:0 .75rem}
+#seatsWrap{flex:1;min-width:0;overflow-y:auto;padding-bottom:.75rem}
+#seats{display:grid;gap:.75rem}
+#seats.n1{grid-template-columns:1fr;max-width:42rem;margin:0 auto;width:100%}
+#seats.n2{grid-template-columns:1fr}
+@media(min-width:640px){#seats.n2{grid-template-columns:1fr 1fr}}
+#seats.n34{grid-template-columns:1fr 1fr}
+#seats.n56{grid-template-columns:1fr 1fr}
+@media(min-width:1024px){#seats.n56{grid-template-columns:repeat(3,1fr)}}
+#seats.n7{grid-template-columns:repeat(3,1fr)}
+.seat{position:relative;aspect-ratio:16/9;border-radius:1.4rem;overflow:hidden;background:#121833;box-shadow:0 0 0 1px rgba(255,255,255,.1)}
+.seat.speaking{animation:lamp 1.2s ease-in-out infinite}
+@keyframes lamp{0%,100%{box-shadow:0 0 0 2px rgba(255,180,84,.9),0 0 22px rgba(255,180,84,.45)}50%{box-shadow:0 0 0 2px rgba(255,180,84,.9),0 0 34px rgba(255,180,84,.7)}}
+.seat video{width:100%;height:100%;object-fit:cover;display:block}
+.seat video.mirror{transform:scaleX(-1)}
+.avatar{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.5rem;background:linear-gradient(180deg,#232c4f,#161d38)}
+.avatar .face{width:4rem;height:4rem;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:1.6rem;font-weight:800;color:#1c2340}
+.avatar .sub{font-size:.75rem;color:var(--dim)}
+.tag{position:absolute;left:.6rem;bottom:.6rem;max-width:calc(100% - 1.2rem);background:rgba(0,0,0,.55);border-radius:.8rem;padding:.3rem .6rem;font-size:.8rem;font-weight:700;line-height:1.4}
+.tag .goal{display:block;font-size:.72rem;color:#ffe1b3;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.badge{position:absolute;right:.6rem;top:.6rem;background:rgba(0,0,0,.55);border-radius:999px;padding:.15rem .55rem;font-size:.7rem;font-weight:700}
+#alone{max-width:28rem;margin:1rem auto 0;background:rgba(26,33,66,.85);border-radius:1.4rem;padding:1rem;text-align:center;font-size:.9rem;line-height:1.7}
+#alone .bigcode{font-size:1.2rem;letter-spacing:.25em;color:var(--accent);font-weight:800}
+#goalBox{max-width:42rem;margin:1rem auto 0;background:rgba(26,33,66,.85);border-radius:1.4rem;padding:1rem}
+aside#chat{width:20rem;flex-shrink:0;background:rgba(26,33,66,.92);border-radius:1.4rem;margin-bottom:.75rem;display:none;flex-direction:column;overflow:hidden}
+@media(min-width:768px){aside#chat{display:flex}}
+#chatMobile{position:absolute;left:.75rem;right:.75rem;top:6rem;bottom:6rem;z-index:20;background:rgba(26,33,66,.97);border-radius:1.4rem;display:none;flex-direction:column;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.5)}
+#chatMobile.open{display:flex}
+.chat-head{display:flex;justify-content:space-between;align-items:center;padding:.8rem 1rem;font-weight:800;font-size:.9rem}
+.chat-list{flex:1;overflow-y:auto;padding:0 1rem .8rem;min-height:0}
+.msg{margin-bottom:.7rem}
+.msg.mine{text-align:right}
+.msg .meta{font-size:.68rem;font-weight:700;color:var(--dim)}
+.msg .body{display:inline-block;max-width:85%;text-align:left;background:var(--surface2);border-radius:1rem;padding:.5rem .75rem;font-size:.9rem;line-height:1.55;margin-top:.15rem;word-break:break-word}
+.msg.mine .body{background:var(--accent);color:var(--on-accent)}
+.chat-form{display:flex;gap:.5rem;padding:.7rem;border-top:1px solid var(--border)}
+.chat-form input{flex:1;min-width:0;border-radius:1rem;border:1px solid var(--border);background:#121833;color:var(--text);padding:.6rem .8rem;font-size:1rem;outline:none}
+.chat-form button{background:var(--accent);color:var(--on-accent);border-radius:1rem;padding:0 1rem;font-weight:800}
+nav{display:flex;justify-content:center;gap:.5rem;padding:.4rem 1rem calc(1rem + env(safe-area-inset-bottom))}
+.ctrl{width:3.2rem;height:3.2rem;border-radius:50%;background:rgba(35,44,79,.92);color:var(--text);font-size:1.25rem;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.ctrl.on{background:var(--accent);color:var(--on-accent)}
+.ctrl.off{background:#4a2436;color:var(--danger)}
+#leaveBtn{height:3.2rem;border-radius:999px;background:var(--danger);color:#3d0f0a;font-weight:800;padding:0 1.2rem;font-size:1rem;flex-shrink:0}
+@media(min-width:640px){.ctrl{width:3.5rem;height:3.5rem}#leaveBtn{height:3.5rem}}
+#chatToggleBtn{display:flex}
+@media(min-width:768px){#chatToggleBtn{display:none}}
+</style>
+</head>
+<body>
+<div class="bg"></div>
+
+<section id="lobby">
+  <p class="kicker">夕暮れ自習室</p>
+  <h1>友達と、同じ部屋で<br>いっしょに勉強しよう</h1>
+  <p class="lead">顔を見ながら集中して、休憩ではおしゃべり。部屋を作って番号を友達に教えるか、友達の番号を入れて同じ部屋に入ってね。</p>
+  <div class="card">
+    <label for="name">名前（ニックネームでOK）</label>
+    <input id="name" type="text" placeholder="例：ニックネーム" maxlength="16" autocomplete="off">
+    <p class="err hidden" id="nameError"></p>
+    <label for="goal">今日やること</label>
+    <input id="goal" type="text" placeholder="例：数学のワーク p.42〜45" maxlength="60" autocomplete="off">
+    <label for="roomCode">部屋番号（6桁）</label>
+    <div class="row">
+      <input id="roomCode" type="tel" inputmode="numeric" placeholder="例：123456" maxlength="6" autocomplete="off" style="flex:2">
+      <button class="btn" id="copyBtn" type="button" disabled>コピー</button>
+    </div>
+    <button class="btn-dashed" id="createBtn" type="button">＋ 新しい部屋を作る（番号がもらえるよ）</button>
+    <p class="notice hidden" id="codeNotice"></p>
+    <p class="err hidden" id="codeError"></p>
+    <div class="row" style="margin-top:1rem">
+      <button class="btn" id="wantMicBtn" type="button" aria-pressed="true">🎤 マイクON</button>
+      <button class="btn" id="wantCamBtn" type="button" aria-pressed="true">📹 カメラON</button>
+    </div>
+    <button class="btn-accent" id="joinBtn" type="button">部屋に入る</button>
+    <p class="small">入るときにカメラとマイクの許可を求められるよ。映像は友達と直接つながるだけで、録画はされないよ。<br>部屋を作った人が部屋を出ると、部屋は終わるよ。</p>
+  </div>
+</section>
+
+<section id="room" class="hidden">
+  <header>
+    <div>
+      <div class="title">夕暮れ自習室</div>
+      <div class="count" id="countLabel">1人が勉強中</div>
+    </div>
+    <button class="chip" id="chipCopy" type="button" aria-label="部屋番号をコピーする">🔑 <span class="code" id="chipCode"></span> <span id="chipCopyLabel">コピー</span></button>
+    <div class="timer">
+      <div class="ring">
+        <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="26" fill="none" stroke="rgba(245,238,221,.15)" stroke-width="5"/><circle id="ringFg" cx="32" cy="32" r="26" fill="none" stroke="#ffb454" stroke-width="5" stroke-linecap="round"/></svg>
+        <span id="clock">25:00</span>
+      </div>
+      <div>
+        <div class="timer-mode" id="timerMode">📖 集中タイム <span style="color:var(--dim);font-size:.75rem" id="timerState">止まってる</span></div>
+        <div class="timer-btns">
+          <button class="pill focus" id="focusBtn" type="button">集中25分</button>
+          <button class="pill break" id="breakBtn" type="button">休憩5分</button>
+          <button class="pill hidden" id="pauseBtn" type="button">⏸ 一時停止</button>
+          <button class="pill hidden" id="resumeBtn" type="button">▶ 再開</button>
+          <button class="pill" id="resetBtn" type="button">↺ リセット</button>
+        </div>
+      </div>
+    </div>
+  </header>
+  <div id="mediaError" class="hidden"><span id="mediaErrorText"></span><button class="btn" id="mediaErrorClose" type="button" style="padding:.2rem .6rem">✕</button></div>
+  <main>
+    <div id="seatsWrap">
+      <div id="seats" class="n1"></div>
+      <div id="alone" class="hidden">
+        <p style="margin:0">いまは一人だよ。友達に部屋番号 <span class="bigcode" id="aloneCode"></span> とこのページのリンクを教えて、その番号で入ってもらってね。</p>
+        <button class="btn" id="aloneCopy" type="button" style="margin-top:.6rem">番号をコピーする</button>
+        <p style="margin:.6rem 0 0">先にタイマーを始めて待ってよう。</p>
+      </div>
+      <div id="goalBox">
+        <label for="myGoal" style="margin-top:0">あなたの「今やってること」（みんなに見えるよ）</label>
+        <div class="row">
+          <input id="myGoal" type="text" placeholder="例：英単語 100個" maxlength="60" autocomplete="off" style="flex:3">
+          <button class="btn" id="goalUpdate" type="button">更新</button>
+        </div>
+      </div>
+    </div>
+    <aside id="chat">
+      <div class="chat-head"><span>💬 ひとことチャット</span></div>
+      <div class="chat-list" id="chatList"></div>
+      <form class="chat-form" id="chatForm"><input id="chatInput" type="text" placeholder="ひとこと送る…" maxlength="200" autocomplete="off"><button type="submit">送信</button></form>
+    </aside>
+  </main>
+  <div id="chatMobile">
+    <div class="chat-head"><span>💬 ひとことチャット</span><button class="btn" id="chatClose" type="button" style="padding:.2rem .7rem">✕</button></div>
+    <div class="chat-list" id="chatListM"></div>
+    <form class="chat-form" id="chatFormM"><input id="chatInputM" type="text" placeholder="ひとこと送る…" maxlength="200" autocomplete="off"><button type="submit">送信</button></form>
+  </div>
+  <nav aria-label="通話コントロール">
+    <button class="ctrl on" id="micBtn" type="button" aria-label="マイクをオフにする">🎤</button>
+    <button class="ctrl on" id="camBtn" type="button" aria-label="カメラをオフにする">📹</button>
+    <button class="ctrl" id="shareBtn" type="button" aria-label="画面を共有する">🖥️</button>
+    <button class="ctrl" id="rainBtn" type="button" aria-label="雨の環境音を流す">🌧️</button>
+    <button class="ctrl" id="chatToggleBtn" type="button" aria-label="チャットを開く">💬</button>
+    <button id="leaveBtn" type="button">📞 出る</button>
+  </nav>
+</section>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const HOST_PREFIX = "study-together-video-room-";
+const AVATAR_COLORS = ["#ffb454","#8fce9b","#7ab8ff","#ff9db1","#c3a6ff","#ffd166","#6fe3d4"];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function avatarColor(seed){let h=0;for(const c of String(seed))h=(h*31+c.charCodeAt(0))>>>0;return AVATAR_COLORS[h%AVATAR_COLORS.length];}
+function fmt(sec){sec=Math.max(0,Math.ceil(sec));return String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0");}
+
+let wantMic = true, wantCam = true;
+let isHost = false, myPeerId = "", roomCode = "";
+let peer = null, hostConn = null;
+const dataConns = new Map();   // host: peerId -> DataConnection
+const calls = new Map();       // peerId -> MediaConnection
+const remoteStreams = new Map();
+let localStream = null, screenTrack = null, sharing = false;
+let micOn = true, camOn = true;
+let roster = [];               // [{id,name,goal,muted,camOn,sharing}]
+let timer = {mode:"focus",durationSec:1500,endsAt:null,remainingSec:1500,running:false};
+let messages = [];
+let joining = false;
+
+const myName = () => $("name").value.trim() || "ゲスト";
+const myGoal = () => $("goal").value.trim();
+function myPresence(){return {id:myPeerId,name:myName(),goal:$("myGoal").value.trim()||myGoal(),muted:!micOn,camOn,sharing};}
+
+// ---------- lobby ----------
+try{
+  $("name").value = localStorage.getItem("study-room-name") || "";
+  const savedCode = localStorage.getItem("study-room-code") || "";
+  if(/^\d{6}$/.test(savedCode)) $("roomCode").value = savedCode;
+}catch(e){}
+const params = new URLSearchParams(location.search);
+if(/^\d{6}$/.test(params.get("room") || "")) $("roomCode").value = params.get("room");
+
+function codeReady(){return /^\d{6}$/.test($("roomCode").value);}
+function refreshLobby(){
+  $("copyBtn").disabled = !codeReady();
+  $("joinBtn").textContent = codeReady() ? "番号 " + $("roomCode").value + " の部屋に入る" : "部屋に入る";
+}
+$("roomCode").addEventListener("input", (e)=>{
+  e.target.value = e.target.value.replace(/\D/g,"").slice(0,6);
+  $("codeError").classList.add("hidden"); $("codeNotice").classList.add("hidden");
+  refreshLobby();
+});
+refreshLobby();
+
+async function copyText(text, btn, label){
+  try{ await navigator.clipboard.writeText(text); }
+  catch(e){ /* clipboard unavailable */ }
+  if(btn){ const old = btn.textContent; btn.textContent = "コピーしたよ"; setTimeout(()=>{btn.textContent = label || old;},2000); }
+}
+$("copyBtn").addEventListener("click", ()=>copyText($("roomCode").value, $("copyBtn"), "コピー"));
+$("chipCopy").addEventListener("click", ()=>copyText(roomCode, $("chipCopyLabel"), "コピー"));
+$("aloneCopy").addEventListener("click", ()=>copyText(roomCode, $("aloneCopy"), "番号をコピーする"));
+
+$("wantMicBtn").addEventListener("click", ()=>{
+  wantMic = !wantMic;
+  $("wantMicBtn").textContent = wantMic ? "🎤 マイクON" : "🔇 マイクOFF";
+  $("wantMicBtn").classList.toggle("toggle-off", !wantMic);
+  $("wantMicBtn").setAttribute("aria-pressed", String(wantMic));
+});
+$("wantCamBtn").addEventListener("click", ()=>{
+  wantCam = !wantCam;
+  $("wantCamBtn").textContent = wantCam ? "📹 カメラON" : "🚫 カメラOFF";
+  $("wantCamBtn").classList.toggle("toggle-off", !wantCam);
+  $("wantCamBtn").setAttribute("aria-pressed", String(wantCam));
+});
+
+$("createBtn").addEventListener("click", ()=>{
+  const code = String(Math.floor(100000 + Math.random()*900000));
+  $("roomCode").value = code;
+  isHost = true;
+  $("codeError").classList.add("hidden");
+  $("codeNotice").textContent = "部屋番号ができたよ！この番号を友達に教えて、「部屋に入る」を押して先に入って待っててね。";
+  $("codeNotice").classList.remove("hidden");
+  refreshLobby();
+});
+
+// ---------- media ----------
+async function acquireMedia(cam, mic){
+  if(!cam && !mic) return null;
+  const attempts = [
+    {video: cam ? {width:{ideal:1280},height:{ideal:720},facingMode:"user"} : false,
+     audio: mic ? {echoCancellation:true,noiseSuppression:true} : false},
+    {video: cam, audio: false},
+    {video: false, audio: mic},
+  ];
+  for(const c of attempts){
+    if(!c.video && !c.audio) continue;
+    try{ return await navigator.mediaDevices.getUserMedia(c); }catch(e){}
+  }
+  return null;
+}
+function showMediaError(text){
+  $("mediaErrorText").textContent = text;
+  $("mediaError").classList.remove("hidden");
+}
+$("mediaErrorClose").addEventListener("click", ()=>$("mediaError").classList.add("hidden"));
+
+// ---------- peer setup ----------
+function peerOptions(){
+  return {debug: 0, config: {iceServers: [
+    {urls:["stun:stun.l.google.com:19302","stun:stun1.l.google.com:19302"]},
+  ]}};
+}
+function outgoingStream(){
+  if(localStream && localStream.getTracks().length) return localStream;
+  return new MediaStream();
+}
+function callPeer(otherId){
+  if(calls.has(otherId) || otherId === myPeerId) return;
+  const call = peer.call(otherId, outgoingStream());
+  if(!call) return;
+  registerCall(otherId, call);
+}
+function registerCall(otherId, call){
+  calls.set(otherId, call);
+  call.on("stream", (stream)=>{ remoteStreams.set(otherId, stream); renderSeats(); });
+  call.on("close", ()=>{ calls.delete(otherId); remoteStreams.delete(otherId); renderSeats(); });
+  call.on("error", ()=>{});
+  if(screenTrack){
+    const sender = call.peerConnection?.getSenders().find(s=>s.track && s.track.kind==="video");
+    if(sender) sender.replaceTrack(screenTrack).catch(()=>{});
+  }
+}
+function ensureCalls(){
+  for(const p of roster){
+    if(p.id === myPeerId) continue;
+    // Smaller id places the call, to avoid both sides calling at once.
+    if(myPeerId < p.id) callPeer(p.id);
+  }
+  for(const id of [...calls.keys()]){
+    if(!roster.some(p=>p.id===id)){ try{calls.get(id).close();}catch(e){} calls.delete(id); remoteStreams.delete(id); }
+  }
+}
+
+// Host: relay roster / chat / timer to everyone.
+function hostBroadcast(msg){
+  for(const conn of dataConns.values()){ try{ conn.send(msg); }catch(e){} }
+}
+function hostSyncAll(){
+  const payload = {type:"sync", roster, timer, messages: messages.slice(-100)};
+  hostBroadcast(payload);
+  applySync(payload);
+}
+function applySync(payload){
+  roster = payload.roster || roster;
+  timer = payload.timer || timer;
+  messages = payload.messages || messages;
+  renderSeats(); renderChat(); renderTimer();
+  ensureCalls();
+}
+function sendToHost(msg){
+  if(isHost){ handleHostMessage(myPeerId, msg); return; }
+  if(hostConn && hostConn.open) hostConn.send(msg);
+}
+function handleHostMessage(fromId, msg){
+  if(!isHost || !msg || typeof msg !== "object") return;
+  if(msg.type === "presence"){
+    const p = msg.presence;
+    if(!p || p.id !== fromId) return;
+    const i = roster.findIndex(r=>r.id===fromId);
+    if(i >= 0) roster[i] = p; else roster.push(p);
+    hostSyncAll();
+  }else if(msg.type === "chat"){
+    const text = String(msg.text || "").trim().slice(0,200);
+    if(!text) return;
+    const sender = roster.find(r=>r.id===fromId);
+    messages.push({id: Date.now()+Math.random(), fromId, name: sender ? sender.name : "ゲスト", text, at: Date.now()});
+    messages = messages.slice(-100);
+    hostSyncAll();
+  }else if(msg.type === "timer"){
+    applyTimerCommand(msg.command, msg.mode, msg.durationSec);
+    hostSyncAll();
+  }else if(msg.type === "leave"){
+    roster = roster.filter(r=>r.id!==fromId);
+    hostSyncAll();
+  }
+}
+function applyTimerCommand(command, mode, durationSec){
+  const now = Date.now();
+  if(command === "start"){
+    timer = {mode: mode === "break" ? "break" : "focus",
+             durationSec: durationSec || (mode === "break" ? 300 : 1500),
+             endsAt: now + (durationSec || 1500)*1000,
+             remainingSec: durationSec || 1500, running: true};
+  }else if(command === "pause" && timer.running){
+    timer.remainingSec = Math.max(0,(timer.endsAt-now)/1000);
+    timer.endsAt = null; timer.running = false;
+  }else if(command === "resume" && !timer.running){
+    timer.endsAt = now + timer.remainingSec*1000; timer.running = true;
+  }else if(command === "reset"){
+    timer.endsAt = null; timer.running = false; timer.remainingSec = timer.durationSec;
+  }else if(command === "finish"){
+    timer.endsAt = null; timer.running = false; timer.remainingSec = 0;
+  }
+}
+
+function setupPeerEvents(){
+  peer.on("call", (call)=>{
+    registerCall(call.peer, call);
+    call.answer(outgoingStream());
+  });
+  peer.on("connection", (conn)=>{ // host side
+    conn.on("open", ()=>{
+      dataConns.set(conn.peer, conn);
+    });
+    conn.on("data", (msg)=>{
+      if(msg && msg.type === "hello"){
+        const p = msg.presence;
+        if(p && p.id === conn.peer && !roster.some(r=>r.id===p.id)) roster.push(p);
+        dataConns.set(conn.peer, conn);
+        hostSyncAll();
+        return;
+      }
+      handleHostMessage(conn.peer, msg);
+    });
+    conn.on("close", ()=>{
+      dataConns.delete(conn.peer);
+      roster = roster.filter(r=>r.id!==conn.peer);
+      hostSyncAll();
+    });
+    conn.on("error", ()=>{});
+  });
+  peer.on("disconnected", ()=>{ try{ peer.reconnect(); }catch(e){} });
+  peer.on("error", (err)=>{
+    if(joining) return; // join errors are handled in join()
+    if(err && err.type === "peer-unavailable") return;
+    showMediaError("接続で問題が起きたみたい。ページを開き直してみてね。");
+  });
+}
+
+async function join(){
+  if(joining) return;
+  const name = $("name").value.trim();
+  if(!name){
+    $("nameError").textContent = "名前を入れてね（ニックネームでOK）";
+    $("nameError").classList.remove("hidden");
+    return;
+  }
+  $("nameError").classList.add("hidden");
+  if(!codeReady()){
+    $("codeError").textContent = "部屋番号は6桁の数字だよ。友達の番号を入れるか、新しい部屋を作ってね。";
+    $("codeError").classList.remove("hidden");
+    return;
+  }
+  if(typeof Peer === "undefined"){
+    $("codeError").textContent = "接続の準備ができなかったみたい。ネットを確認して、ページを開き直してみてね。";
+    $("codeError").classList.remove("hidden");
+    return;
+  }
+  roomCode = $("roomCode").value;
+  joining = true;
+  $("joinBtn").disabled = true;
+  $("joinBtn").textContent = "入室中…";
+  try{
+    localStorage.setItem("study-room-name", name);
+    localStorage.setItem("study-room-code", roomCode);
+  }catch(e){}
+
+  localStream = await acquireMedia(wantCam, wantMic);
+  const hasCam = !!(localStream && localStream.getVideoTracks().length);
+  const hasMic = !!(localStream && localStream.getAudioTracks().length);
+  camOn = hasCam && wantCam; micOn = hasMic && wantMic;
+  if(localStream){
+    localStream.getVideoTracks().forEach(t=>{t.enabled = wantCam;});
+    localStream.getAudioTracks().forEach(t=>{t.enabled = wantMic;});
+  }
+
+  const hostId = HOST_PREFIX + roomCode;
+  const tryOpen = (id) => new Promise((resolve)=>{
+    const p = new Peer(id, peerOptions());
+    const timerId = setTimeout(()=>{ try{p.destroy();}catch(e){} resolve({ok:false,type:"timeout"}); }, 12000);
+    p.on("open", (openedId)=>{ clearTimeout(timerId); resolve({ok:true, peer:p, id:openedId}); });
+    p.on("error", (err)=>{ clearTimeout(timerId); try{p.destroy();}catch(e){} resolve({ok:false,type:err && err.type}); });
+  });
+
+  if(isHost){
+    let result = await tryOpen(hostId);
+    if(!result.ok && result.type === "unavailable-id"){
+      // Someone already hosts this code: join as a guest instead.
+      isHost = false;
+    }else if(!result.ok){
+      return joinFailed("部屋を作れなかったみたい。ネットを確認してもう一度ためしてみてね。");
+    }else{
+      peer = result.peer; myPeerId = result.id;
+    }
+  }
+  if(!isHost){
+    const guestId = HOST_PREFIX + roomCode + "-g" + Math.random().toString(36).slice(2,10);
+    const result = await tryOpen(guestId);
+    if(!result.ok) return joinFailed("つながれなかったみたい。ネットを確認してもう一度ためしてみてね。");
+    peer = result.peer; myPeerId = result.id;
+  }
+
+  setupPeerEvents();
+  $("myGoal").value = myGoal();
+
+  if(isHost){
+    roster = [myPresence()];
+    messages = [];
+    timer = {mode:"focus",durationSec:1500,endsAt:null,remainingSec:1500,running:false};
+    enterRoom(hasCam, hasMic);
+  }else{
+    const conn = peer.connect(hostId, {reliable:true});
+    hostConn = conn;
+    let settled = false;
+    const failTimer = setTimeout(()=>{
+      if(!settled){ settled = true; joinFailed("その番号の部屋が見つからなかったよ。番号を確認するか、友達に先に部屋を作って入ってもらってね。"); }
+    }, 10000);
+    conn.on("open", ()=>{
+      conn.send({type:"hello", presence: myPresence()});
+    });
+    conn.on("data", (msg)=>{
+      if(msg && msg.type === "sync"){
+        if(!settled){
+          settled = true; clearTimeout(failTimer);
+          enterRoom(hasCam, hasMic);
+        }
+        applySync(msg);
+      }
+    });
+    conn.on("close", ()=>{
+      if(settled) showMediaError("部屋を作った人が出たので、部屋が終わったよ。新しい部屋を作ってね。");
+    });
+    conn.on("error", ()=>{
+      if(!settled){ settled = true; clearTimeout(failTimer); joinFailed("その番号の部屋が見つからなかったよ。番号を確認するか、友達に先に部屋を作って入ってもらってね。"); }
+    });
+    peer.on("error", (err)=>{
+      if(err && err.type === "peer-unavailable" && !settled){
+        settled = true; clearTimeout(failTimer);
+        joinFailed("その番号の部屋が見つからなかったよ。番号を確認するか、友達に先に部屋を作って入ってもらってね。");
+      }
+    });
+  }
+}
+function joinFailed(text){
+  joining = false;
+  $("joinBtn").disabled = false;
+  refreshLobby();
+  $("codeError").textContent = text;
+  $("codeError").classList.remove("hidden");
+  if(peer){ try{peer.destroy();}catch(e){} peer = null; }
+  if(localStream){ localStream.getTracks().forEach(t=>t.stop()); localStream = null; }
+}
+function enterRoom(hasCam, hasMic){
+  joining = false;
+  $("lobby").classList.add("hidden");
+  $("room").classList.remove("hidden");
+  $("chipCode").textContent = roomCode;
+  $("aloneCode").textContent = roomCode;
+  if((wantCam && !hasCam) || (wantMic && !hasMic)){
+    showMediaError("カメラかマイクが使えなかったよ。許可を確認して、下のボタンからもう一度ためせるよ。");
+  }
+  updateControlButtons();
+  renderSeats(); renderChat(); renderTimer();
+  startSpeakingLoop(); startTimerLoop();
+}
+$("joinBtn").addEventListener("click", join);
+
+// ---------- rendering ----------
+function renderSeats(){
+  const seats = $("seats");
+  const list = roster.length ? roster : [myPresence()];
+  seats.className = list.length<=1 ? "n1" : list.length===2 ? "n2" : list.length<=4 ? "n34" : list.length<=6 ? "n56" : "n7";
+  seats.id = "seats";
+  $("countLabel").textContent = list.length + "人が勉強中";
+  $("alone").classList.toggle("hidden", list.length > 1);
+  seats.innerHTML = list.map((p)=>{
+    const isMe = p.id === myPeerId;
+    return '<figure class="seat" data-seat="'+esc(p.id)+'" style="margin:0">'
+      + '<div class="avatar"><span class="face" style="background:'+avatarColor(p.id)+'">'+esc((p.name||"?").slice(0,1))+'</span>'
+      + '<span class="sub">'+(p.camOn ? "映像を待ってる…" : "カメラOFF")+'</span></div>'
+      + (p.sharing ? '<span class="badge">画面共有中</span>' : "")
+      + '<figcaption class="tag">'+(p.muted ? "🔇 " : "")+esc(p.name)+(isMe ? "（あなた）" : "")
+      + (p.goal ? '<span class="goal">'+esc(p.goal)+'</span>' : "")
+      + '</figcaption></figure>';
+  }).join("");
+  // Attach streams after building DOM.
+  for(const p of list){
+    const fig = seats.querySelector('[data-seat="'+CSS.escape(p.id)+'"]');
+    if(!fig) continue;
+    const isMe = p.id === myPeerId;
+    const stream = isMe ? localStream : remoteStreams.get(p.id);
+    if(stream && (p.camOn || p.sharing) && stream.getVideoTracks().length){
+      const video = document.createElement("video");
+      video.autoplay = true; video.playsInline = true; video.muted = isMe;
+      if(isMe && !p.sharing) video.className = "mirror";
+      video.srcObject = stream;
+      fig.querySelector(".avatar").replaceWith(video);
+      video.play().catch(()=>{});
+    }else if(!isMe && stream && stream.getAudioTracks().length){
+      const audio = document.createElement("audio");
+      audio.autoplay = true; audio.srcObject = stream;
+      fig.appendChild(audio);
+      audio.play().catch(()=>{});
+    }
+  }
+}
+function renderChat(){
+  const html = messages.length
+    ? messages.map(m=>'<div class="msg'+(m.fromId===myPeerId?" mine":"")+'"><div class="meta">'+esc(m.name)+"・"+new Date(m.at).toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"})+'</div><span class="body">'+esc(m.text)+'</span></div>').join("")
+    : '<p style="color:var(--dim);font-size:.9rem">まだ何もないよ。「はじめるよ〜」って送ってみよう。</p>';
+  for(const id of ["chatList","chatListM"]){
+    const el = $(id); el.innerHTML = html; el.scrollTop = el.scrollHeight;
+  }
+}
+function remainingSec(){
+  if(timer.running && timer.endsAt) return Math.min(timer.durationSec, Math.max(0,(timer.endsAt-Date.now())/1000));
+  return timer.remainingSec;
+}
+let finishedFor = null;
+function renderTimer(){
+  const remain = remainingSec();
+  $("clock").textContent = fmt(remain);
+  const c = 2*Math.PI*26;
+  const progress = timer.durationSec>0 ? Math.min(1,Math.max(0,remain/timer.durationSec)) : 0;
+  const ring = $("ringFg");
+  ring.setAttribute("stroke-dasharray", String(c));
+  ring.setAttribute("stroke-dashoffset", String(c*(1-progress)));
+  ring.setAttribute("stroke", timer.mode==="focus" ? "#ffb454" : "#8fce9b");
+  $("timerMode").firstChild.textContent = timer.mode==="focus" ? "📖 集中タイム " : "☕ 休憩タイム ";
+  $("timerState").textContent = timer.running ? "進行中" : "止まってる";
+  $("pauseBtn").classList.toggle("hidden", !timer.running);
+  $("resumeBtn").classList.toggle("hidden", timer.running || !(remain>0 && remain<timer.durationSec));
+  if(timer.running && timer.endsAt && remain<=0 && finishedFor !== timer.endsAt){
+    finishedFor = timer.endsAt;
+    chime();
+    if(isHost){ applyTimerCommand("finish"); hostSyncAll(); }
+  }
+}
+let timerLoopStarted = false;
+function startTimerLoop(){
+  if(timerLoopStarted) return; timerLoopStarted = true;
+  setInterval(()=>{ if(!$("room").classList.contains("hidden")) renderTimer(); }, 500);
+}
+function chime(){
+  try{
+    const ctx = new (window.AudioContext||window.webkitAudioContext)();
+    [880,1174.66,1567.98].forEach((freq,i)=>{
+      const osc = ctx.createOscillator(), gain = ctx.createGain();
+      osc.frequency.value = freq; osc.type = "sine";
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime+i*0.18);
+      gain.gain.exponentialRampToValueAtTime(0.18, ctx.currentTime+i*0.18+0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime+i*0.18+0.9);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(ctx.currentTime+i*0.18); osc.stop(ctx.currentTime+i*0.18+1);
+    });
+  }catch(e){}
+}
+$("focusBtn").addEventListener("click", ()=>sendToHost({type:"timer",command:"start",mode:"focus",durationSec:1500}));
+$("breakBtn").addEventListener("click", ()=>sendToHost({type:"timer",command:"start",mode:"break",durationSec:300}));
+$("pauseBtn").addEventListener("click", ()=>sendToHost({type:"timer",command:"pause"}));
+$("resumeBtn").addEventListener("click", ()=>sendToHost({type:"timer",command:"resume"}));
+$("resetBtn").addEventListener("click", ()=>sendToHost({type:"timer",command:"reset"}));
+
+function submitChat(input){
+  const text = input.value.trim();
+  if(!text) return;
+  input.value = "";
+  sendToHost({type:"chat", text});
+}
+$("chatForm").addEventListener("submit",(e)=>{e.preventDefault();submitChat($("chatInput"));});
+$("chatFormM").addEventListener("submit",(e)=>{e.preventDefault();submitChat($("chatInputM"));});
+$("chatToggleBtn").addEventListener("click", ()=>$("chatMobile").classList.toggle("open"));
+$("chatClose").addEventListener("click", ()=>$("chatMobile").classList.remove("open"));
+$("goalUpdate").addEventListener("click", ()=>{
+  $("goal").value = $("myGoal").value;
+  sendToHost({type:"presence", presence: myPresence()});
+  if(isHost) hostSyncAll();
+});
+
+// ---------- controls ----------
+function updateControlButtons(){
+  $("micBtn").textContent = micOn ? "🎤" : "🔇";
+  $("micBtn").className = "ctrl " + (micOn ? "on" : "off");
+  $("micBtn").setAttribute("aria-label", micOn ? "マイクをオフにする" : "マイクをオンにする");
+  $("camBtn").textContent = camOn ? "📹" : "🚫";
+  $("camBtn").className = "ctrl " + (camOn ? "on" : "off");
+  $("camBtn").setAttribute("aria-label", camOn ? "カメラをオフにする" : "カメラをオンにする");
+  $("shareBtn").className = "ctrl" + (sharing ? " on" : "");
+  $("rainBtn").className = "ctrl" + (rainOn ? " on" : "");
+}
+function pushPresence(){
+  sendToHost({type:"presence", presence: myPresence()});
+  // Reflect locally right away.
+  const i = roster.findIndex(r=>r.id===myPeerId);
+  if(i>=0) roster[i] = myPresence();
+  renderSeats();
+}
+async function addTracks(stream){
+  const merged = new MediaStream([...(localStream?localStream.getTracks():[]), ...stream.getTracks()]);
+  localStream = merged;
+  for(const call of calls.values()){
+    for(const track of stream.getTracks()){
+      const sender = call.peerConnection?.getSenders().find(s=>s.track && s.track.kind===track.kind);
+      if(sender) sender.replaceTrack(track).catch(()=>{});
+      else if(call.peerConnection) call.peerConnection.addTrack(track, merged);
+    }
+  }
+  // Re-call peers we had no media for.
+  for(const p of roster){
+    if(p.id!==myPeerId && myPeerId<p.id && !calls.has(p.id)) callPeer(p.id);
+  }
+  renderSeats();
+}
+$("micBtn").addEventListener("click", async ()=>{
+  const track = localStream && localStream.getAudioTracks()[0];
+  if(track){ track.enabled = !track.enabled; micOn = track.enabled; }
+  else{
+    const stream = await acquireMedia(false,true);
+    if(!stream){ showMediaError("マイクが使えなかったよ。ブラウザの許可を確認してみてね。"); return; }
+    micOn = true; await addTracks(stream);
+  }
+  updateControlButtons(); pushPresence();
+});
+$("camBtn").addEventListener("click", async ()=>{
+  if(sharing) return;
+  const track = localStream && localStream.getVideoTracks()[0];
+  if(track){ track.enabled = !track.enabled; camOn = track.enabled; }
+  else{
+    const stream = await acquireMedia(true,false);
+    if(!stream){ showMediaError("カメラが使えなかったよ。ブラウザの許可を確認してみてね。"); return; }
+    camOn = true; await addTracks(stream);
+  }
+  updateControlButtons(); pushPresence();
+});
+function stopSharing(){
+  if(screenTrack){ screenTrack.stop(); screenTrack = null; }
+  const camTrack = localStream ? (localStream.getVideoTracks()[0] || null) : null;
+  for(const call of calls.values()){
+    const sender = call.peerConnection?.getSenders().find(s=>s.track && s.track.kind==="video");
+    if(sender) sender.replaceTrack(camTrack).catch(()=>{});
+  }
+  sharing = false; updateControlButtons(); pushPresence();
+}
+$("shareBtn").addEventListener("click", async ()=>{
+  if(sharing){ stopSharing(); return; }
+  try{
+    const display = await navigator.mediaDevices.getDisplayMedia({video:true,audio:false});
+    const track = display.getVideoTracks()[0];
+    if(!track) return;
+    screenTrack = track;
+    track.onended = stopSharing;
+    for(const call of calls.values()){
+      const sender = call.peerConnection?.getSenders().find(s=>s.track && s.track.kind==="video");
+      if(sender) sender.replaceTrack(track).catch(()=>{});
+      else if(call.peerConnection) call.peerConnection.addTrack(track, display);
+    }
+    sharing = true; updateControlButtons(); pushPresence(); renderSeats();
+  }catch(e){
+    showMediaError("画面共有ができなかったよ。この端末では使えないかもしれない。");
+  }
+});
+
+// Rain ambience, synthesized.
+let rainOn = false, rainCtx = null, rainGain = null;
+$("rainBtn").addEventListener("click", ()=>{
+  if(rainOn){
+    if(rainCtx && rainGain){
+      rainGain.gain.linearRampToValueAtTime(0.0001, rainCtx.currentTime+0.6);
+      const ctx = rainCtx; setTimeout(()=>ctx.close().catch(()=>{}),700);
+      rainCtx = null; rainGain = null;
+    }
+    rainOn = false; updateControlButtons(); return;
+  }
+  try{
+    const ctx = new (window.AudioContext||window.webkitAudioContext)();
+    const seconds = 4;
+    const buffer = ctx.createBuffer(1, ctx.sampleRate*seconds, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    let last = 0;
+    for(let i=0;i<data.length;i++){
+      const white = Math.random()*2-1;
+      last = (last + 0.02*white)/1.02;
+      data[i] = last*3.2;
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = buffer; source.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass"; filter.frequency.value = 900;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(0.16, ctx.currentTime+1.2);
+    source.connect(filter).connect(gain).connect(ctx.destination);
+    source.start();
+    rainCtx = ctx; rainGain = gain; rainOn = true; updateControlButtons();
+  }catch(e){ showMediaError("環境音が再生できなかったよ。"); }
+});
+
+// Speaking glow.
+let speakingStarted = false;
+function startSpeakingLoop(){
+  if(speakingStarted) return; speakingStarted = true;
+  let ctx = null;
+  const analysers = new Map();
+  setInterval(()=>{
+    if($("room").classList.contains("hidden")) return;
+    const attach = (id, stream)=>{
+      if(!stream || !stream.getAudioTracks().length || analysers.has(id)) return;
+      try{
+        ctx = ctx || new (window.AudioContext||window.webkitAudioContext)();
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+        analysers.set(id,{analyser,data:new Uint8Array(analyser.frequencyBinCount)});
+      }catch(e){}
+    };
+    attach(myPeerId, localStream);
+    for(const [id,stream] of remoteStreams) attach(id, stream);
+    for(const [id,{analyser,data}] of analysers){
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for(const v of data) sum += (v-128)*(v-128);
+      const speaking = Math.sqrt(sum/data.length) > 7;
+      const fig = document.querySelector('[data-seat="'+CSS.escape(id)+'"]');
+      const person = roster.find(r=>r.id===id);
+      if(fig) fig.classList.toggle("speaking", speaking && !(person && person.muted));
+    }
+  }, 250);
+}
+
+$("leaveBtn").addEventListener("click", ()=>{
+  sendToHost({type:"leave"});
+  for(const call of calls.values()){ try{call.close();}catch(e){} }
+  calls.clear(); remoteStreams.clear();
+  if(hostConn){ try{hostConn.close();}catch(e){} hostConn = null; }
+  for(const conn of dataConns.values()){ try{conn.close();}catch(e){} }
+  dataConns.clear();
+  if(peer){ try{peer.destroy();}catch(e){} peer = null; }
+  if(localStream){ localStream.getTracks().forEach(t=>t.stop()); localStream = null; }
+  if(screenTrack){ screenTrack.stop(); screenTrack = null; }
+  sharing = false; isHost = false; roster = []; messages = [];
+  $("room").classList.add("hidden");
+  $("lobby").classList.remove("hidden");
+  $("joinBtn").disabled = false;
+  refreshLobby();
+});
+window.addEventListener("beforeunload", ()=>{ sendToHost({type:"leave"}); });
+</script>
+</body>
+</html>
