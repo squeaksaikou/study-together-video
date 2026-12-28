@@ -381,7 +381,9 @@ $("mediaErrorClose").addEventListener("click", ()=>$("mediaError").classList.add
 // ---------- peer setup ----------
 function peerOptions(){
   return {debug: 0, config: {iceServers: [
-    {urls:["stun:stun.l.google.com:19302","stun:stun1.l.google.com:19302"]},
+    {urls:["stun:stun.l.google.com:19302","stun:stun1.l.google.com:19302","stun:stun2.l.google.com:19302"]},
+    {urls:"turn:0.peerjs.com:3478", username:"peerjs", credential:"peerjsp"},
+    {urls:"turns:0.peerjs.com:5349", username:"peerjs", credential:"peerjsp"},
   ]}};
 }
 function outgoingStream(){
@@ -511,6 +513,7 @@ function setupPeerEvents(){
   peer.on("connection", (conn)=>{ // host side
     conn.on("open", ()=>{
       dataConns.set(conn.peer, conn);
+      try{ conn.send({type:"sync", roster, timer, messages: messages.slice(-100), todos, strokes: strokes.slice(-300), timerAuto, timerSets}); }catch(e){}
     });
     conn.on("data", (msg)=>{
       if(msg && msg.type === "hello"){
@@ -576,74 +579,110 @@ async function join(){
     localStream.getAudioTracks().forEach(t=>{t.enabled = wantMic;});
   }
 
-  const hostId = HOST_PREFIX + roomCode;
+  const sleep = (ms) => new Promise(r=>setTimeout(r, ms));
   const tryOpen = (id) => new Promise((resolve)=>{
+    let done = false;
     const p = new Peer(id, peerOptions());
-    const timerId = setTimeout(()=>{ try{p.destroy();}catch(e){} resolve({ok:false,type:"timeout"}); }, 12000);
-    p.on("open", (openedId)=>{ clearTimeout(timerId); resolve({ok:true, peer:p, id:openedId}); });
-    p.on("error", (err)=>{ clearTimeout(timerId); try{p.destroy();}catch(e){} resolve({ok:false,type:err && err.type}); });
+    const finish = (v)=>{ if(done) return; done = true; clearTimeout(timerId); resolve(v); };
+    const timerId = setTimeout(()=>{ try{p.destroy();}catch(e){} finish({ok:false,type:"timeout"}); }, 15000);
+    p.on("open", (openedId)=>finish({ok:true, peer:p, id:openedId}));
+    p.on("error", (err)=>{ try{p.destroy();}catch(e){} finish({ok:false,type:err && err.type}); });
   });
 
-  {
-    // First person with this ID becomes the host; if the ID is taken, join as guest.
-    let result = await tryOpen(hostId);
-    if(!result.ok && result.type === "unavailable-id"){
+  // First person with this ID becomes the host; if the ID is taken, join as guest.
+  // If the taken ID belongs to a stale/zombie peer (e.g. a tab that already left)
+  // or the data connection cannot be established, retry: the stale ID usually
+  // frees up within a few seconds, and then this device becomes the host.
+  const requestedCode = roomCode;
+  const codeCandidates = [requestedCode];
+  for(let n=2;n<=4;n++){
+    const c = (requestedCode + "-" + n).slice(0,32);
+    if(validRoomId(c)) codeCandidates.push(c);
+  }
+  let joined = false;
+  for(let ci=0; ci<codeCandidates.length && !joined; ci++){
+    roomCode = codeCandidates[ci];
+    const hostId = HOST_PREFIX + roomCode;
+    const rounds = ci === 0 ? 4 : 2;
+    for(let round=1; round<=rounds && !joined; round++){
+      if(round > 1 || ci > 0){
+        $("joinBtn").textContent = "つないでいるよ…（" + round + "回目）";
+        await sleep(1500 * round);
+      }
+      const hostResult = await tryOpen(hostId);
+      if(hostResult.ok){
+        isHost = true;
+        peer = hostResult.peer; myPeerId = hostResult.id;
+        setupPeerEvents();
+        $("myGoal").value = myGoal();
+        roster = [myPresence()];
+        messages = [{id:Date.now(),fromId:"system",name:"お知らせ",text:"部屋ができたよ。招待文を友達に送ってね",at:Date.now()}];
+        todos = []; strokes = []; timerSets = 0;
+        timer = {mode:"focus",durationSec:1500,endsAt:null,remainingSec:1500,running:false};
+        enterRoom(hasCam, hasMic);
+        if(roomCode !== requestedCode){
+          showMediaError("「" + requestedCode + "」は前の部屋が残っていたので、「" + roomCode + "」で新しい部屋を作ったよ。友達にはこのIDを教えてね。");
+          try{ localStorage.setItem("study-room-code", roomCode); $("roomCode").value = roomCode; }catch(e){}
+        }
+        joined = true;
+        break;
+      }
+      if(hostResult.type !== "unavailable-id"){
+        // Network/server hiccup: wait and retry instead of failing immediately.
+        continue;
+      }
+      // ID is taken: try to join that room as a guest.
       isHost = false;
-    }else if(!result.ok){
-      return joinFailed("部屋に入れなかったみたい。ネットを確認してもう一度ためしてみてね。");
-    }else{
-      isHost = true;
-      peer = result.peer; myPeerId = result.id;
+      const guestId = HOST_PREFIX + roomCode + "-g" + Math.random().toString(36).slice(2,10);
+      const guestResult = await tryOpen(guestId);
+      if(!guestResult.ok) continue;
+      peer = guestResult.peer; myPeerId = guestResult.id;
+      setupPeerEvents();
+      $("myGoal").value = myGoal();
+      const ok = await new Promise((resolve)=>{
+        const conn = peer.connect(hostId, {reliable:true});
+        hostConn = conn;
+        let settled = false;
+        let helloTimer = null;
+        const finish = (v)=>{ if(settled) return; settled = true; clearTimeout(failTimer); if(helloTimer) clearInterval(helloTimer); resolve(v); };
+        const failTimer = setTimeout(()=>finish(false), 12000);
+        const sendHello = ()=>{ try{ conn.send({type:"hello", presence: myPresence()}); }catch(e){} };
+        conn.on("open", ()=>{
+          sendHello();
+          // Re-send hello until the host answers with a sync.
+          helloTimer = setInterval(sendHello, 2000);
+        });
+        conn.on("data", (msg)=>{
+          if(msg && msg.type === "reaction"){ showReaction(msg.emoji); return; }
+          if(msg && msg.type === "sync"){
+            if(!settled){
+              enterRoom(hasCam, hasMic);
+              finish(true);
+            }
+            applySync(msg);
+          }
+        });
+        conn.on("close", ()=>{
+          if(settled) showMediaError("最初に入った人が出たので、部屋が終わったよ。もう一度入ると新しい部屋ができるよ。");
+          else finish(false);
+        });
+        conn.on("error", ()=>finish(false));
+        peer.on("error", (err)=>{
+          if(err && err.type === "peer-unavailable") finish(false);
+        });
+      });
+      if(ok){ joined = true; break; }
+      // Guest connection failed: the host ID is probably stale. Clean up and
+      // retry becoming the host (next round), instead of showing an error.
+      try{ if(hostConn) hostConn.close(); }catch(e){}
+      hostConn = null;
+      try{ peer.destroy(); }catch(e){}
+      peer = null; myPeerId = "";
     }
   }
-  if(!isHost){
-    const guestId = HOST_PREFIX + roomCode + "-g" + Math.random().toString(36).slice(2,10);
-    const result = await tryOpen(guestId);
-    if(!result.ok) return joinFailed("つながれなかったみたい。ネットを確認してもう一度ためしてみてね。");
-    peer = result.peer; myPeerId = result.id;
-  }
-
-  setupPeerEvents();
-  $("myGoal").value = myGoal();
-
-  if(isHost){
-    roster = [myPresence()];
-    messages = [{id:Date.now(),fromId:"system",name:"お知らせ",text:"部屋ができたよ。招待文を友達に送ってね",at:Date.now()}];
-    todos = []; strokes = []; timerSets = 0;
-    timer = {mode:"focus",durationSec:1500,endsAt:null,remainingSec:1500,running:false};
-    enterRoom(hasCam, hasMic);
-  }else{
-    const conn = peer.connect(hostId, {reliable:true});
-    hostConn = conn;
-    let settled = false;
-    const failTimer = setTimeout(()=>{
-      if(!settled){ settled = true; joinFailed("部屋につながれなかったよ。部屋IDを確認するか、もう一度ためしてみてね。"); }
-    }, 10000);
-    conn.on("open", ()=>{
-      conn.send({type:"hello", presence: myPresence()});
-    });
-    conn.on("data", (msg)=>{
-      if(msg && msg.type === "reaction"){ showReaction(msg.emoji); return; }
-      if(msg && msg.type === "sync"){
-        if(!settled){
-          settled = true; clearTimeout(failTimer);
-          enterRoom(hasCam, hasMic);
-        }
-        applySync(msg);
-      }
-    });
-    conn.on("close", ()=>{
-      if(settled) showMediaError("最初に入った人が出たので、部屋が終わったよ。もう一度入ると新しい部屋ができるよ。");
-    });
-    conn.on("error", ()=>{
-      if(!settled){ settled = true; clearTimeout(failTimer); joinFailed("部屋につながれなかったよ。部屋IDを確認するか、もう一度ためしてみてね。"); }
-    });
-    peer.on("error", (err)=>{
-      if(err && err.type === "peer-unavailable" && !settled){
-        settled = true; clearTimeout(failTimer);
-        joinFailed("部屋につながれなかったよ。部屋IDを確認するか、もう一度ためしてみてね。");
-      }
-    });
+  if(!joined){
+    roomCode = requestedCode;
+    return joinFailed("部屋につながれなかったよ。ネットを確認して、もう一度「部屋に入る」を押してみてね。");
   }
 }
 function joinFailed(text){
@@ -652,6 +691,7 @@ function joinFailed(text){
   refreshLobby();
   $("codeError").textContent = text;
   $("codeError").classList.remove("hidden");
+  isHost = false; hostConn = null; myPeerId = "";
   if(peer){ try{peer.destroy();}catch(e){} peer = null; }
   if(localStream){ localStream.getTracks().forEach(t=>t.stop()); localStream = null; }
 }
