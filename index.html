@@ -77,6 +77,9 @@ main{flex:1;min-height:0;display:flex;gap:.75rem;padding:0 .75rem}
 @keyframes lamp{0%,100%{box-shadow:0 0 0 2px rgba(255,180,84,.9),0 0 22px rgba(255,180,84,.45)}50%{box-shadow:0 0 0 2px rgba(255,180,84,.9),0 0 34px rgba(255,180,84,.7)}}
 .seat video{width:100%;height:100%;object-fit:cover;display:block}
 .seat video.mirror{transform:scaleX(-1)}
+.seat video{position:absolute;inset:0}
+.seat .avatar{position:absolute;inset:0}
+#soundBtn{margin:0 1rem .4rem;background:var(--accent);color:var(--on-accent);border-radius:1rem;padding:.8rem 1rem;font-weight:800;font-size:1rem;width:calc(100% - 2rem)}
 .avatar{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.5rem;background:linear-gradient(180deg,#232c4f,#161d38)}
 .avatar .face{width:4rem;height:4rem;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:1.6rem;font-weight:800;color:#1c2340}
 .avatar .sub{font-size:.75rem;color:var(--dim)}
@@ -188,6 +191,7 @@ input[type=range]{accent-color:var(--accent)}
       </div>
     </div>
   </header>
+  <button id="soundBtn" class="hidden" type="button">🔊 タップして友達の音を出す</button>
   <div id="mediaError" class="hidden"><span id="mediaErrorText"></span><button class="btn" id="mediaErrorClose" type="button" style="padding:.2rem .6rem">✕</button></div>
   <main>
     <div id="seatsWrap">
@@ -271,7 +275,28 @@ const FIREBASE_CONFIG = {apiKey: "AIzaSyDwySkzZHuGsHWwseK3BbSXn14jfq28fU8",
   storageBucket: "web-c13a3.firebasestorage.app",
   messagingSenderId: "433843683013",
   appId: "1:433843683013:web:7e27a4a9144b8fee0b7aac"};
-const ICE_SERVERS = [{urls:["stun:stun.l.google.com:19302","stun:stun1.l.google.com:19302","stun:stun2.l.google.com:19302"]}];
+// STUNだけだとスマホ回線同士（対称NAT）でつながらないことがあるため、
+// 無料の公開TURN（PeerJS / OpenRelay）も入れる。映像・音声は暗号化されたまま中継される。
+let ICE_SERVERS = [
+  {urls:["stun:stun.l.google.com:19302","stun:stun1.l.google.com:19302","stun:stun2.l.google.com:19302"]},
+  {urls:["turn:eu-0.turn.peerjs.com:3478","turn:us-0.turn.peerjs.com:3478"], username:"peerjs", credential:"peerjsp"},
+];
+async function buildIceServers(){
+  try{
+    // OpenRelay static-auth: username="<期限>:<名前>", credential=base64(HMAC-SHA1(secret, username))
+    const username = Math.floor(Date.now()/1000 + 24*3600) + ":study";
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode("openrelayprojectsecret"),
+      {name:"HMAC", hash:"SHA-1"}, false, ["sign"]);
+    const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(username));
+    const credential = btoa(String.fromCharCode(...new Uint8Array(sig)));
+    ICE_SERVERS = ICE_SERVERS.concat([{urls:[
+      "turn:staticauth.openrelay.metered.ca:80",
+      "turn:staticauth.openrelay.metered.ca:443?transport=tcp",
+      "turns:staticauth.openrelay.metered.ca:443?transport=tcp"],
+      username, credential}]);
+  }catch(e){}
+}
+const iceReady = buildIceServers();
 const AVATAR_COLORS = ["#ffb454","#8fce9b","#7ab8ff","#ff9db1","#c3a6ff","#ffd166","#6fe3d4"];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 function avatarColor(seed){let h=0;for(const c of String(seed))h=(h*31+c.charCodeAt(0))>>>0;return AVATAR_COLORS[h%AVATAR_COLORS.length];}
@@ -368,17 +393,16 @@ $("createBtn").addEventListener("click", ()=>{
 // ---------- media ----------
 async function acquireMedia(cam, mic){
   if(!cam && !mic) return null;
-  const attempts = [
-    {video: cam ? {width:{ideal:1280},height:{ideal:720},facingMode:"user"} : false,
-     audio: mic ? {echoCancellation:true,noiseSuppression:true} : false},
-    {video: cam, audio: false},
-    {video: false, audio: mic},
-  ];
-  for(const c of attempts){
-    if(!c.video && !c.audio) continue;
-    try{ return await navigator.mediaDevices.getUserMedia(c); }catch(e){}
-  }
-  return null;
+  const videoC = {width:{ideal:640},height:{ideal:480},frameRate:{ideal:24,max:30},facingMode:"user"};
+  const audioC = {echoCancellation:true,noiseSuppression:true,autoGainControl:true};
+  try{
+    return await navigator.mediaDevices.getUserMedia({video: cam ? videoC : false, audio: mic ? audioC : false});
+  }catch(e){}
+  // 片方だけ許可された場合でも、もう片方を別々に取り直して合体させる
+  const tracks = [];
+  if(cam){ try{ tracks.push(...(await navigator.mediaDevices.getUserMedia({video:videoC,audio:false})).getTracks()); }catch(e){} }
+  if(mic){ try{ tracks.push(...(await navigator.mediaDevices.getUserMedia({video:false,audio:audioC})).getTracks()); }catch(e){} }
+  return tracks.length ? new MediaStream(tracks) : null;
 }
 function showMediaError(text){
   $("mediaErrorText").textContent = text;
@@ -484,34 +508,129 @@ function applyTimerCommand(command, mode, durationSec){
   }
 }
 
-// --- WebRTC mesh, signaling through Firestore ---
+// --- WebRTC mesh, signaling through Firestore (perfect negotiation) ---
+const signalChains = new Map(); // uid -> Promise (シグナルを順番に処理する)
+let watchdogTimer = null;
+
+function playMedia(el){
+  if(!el || !el.srcObject) return;
+  const pr = el.play();
+  if(pr && pr.catch) pr.catch((err)=>{
+    // 自動再生が止められたら、タップで音を出せるボタンを出す
+    if(err && err.name === "NotAllowedError" && el.tagName === "AUDIO")
+      $("soundBtn").classList.remove("hidden");
+  });
+}
+function playAllMedia(){
+  document.querySelectorAll(".seat video, .seat audio").forEach(playMedia);
+}
+$("soundBtn").addEventListener("click", ()=>{
+  playAllMedia();
+  setTimeout(()=>{ if(!document.querySelector(".seat audio")) $("soundBtn").classList.add("hidden"); }, 300);
+  $("soundBtn").classList.add("hidden");
+});
+let lastPlayRetry = 0;
+document.addEventListener("pointerdown", ()=>{
+  const now = Date.now();
+  if(now - lastPlayRetry < 1500) return;
+  lastPlayRetry = now; playAllMedia();
+}, true);
+
+function attachLocalTracks(entry){
+  // 戻り値: 空だった送信枠に新しくトラックが入ったら true（再交渉の合図）
+  let filled = false;
+  const at = localStream && localStream.getAudioTracks()[0];
+  const vt = screenTrack || (localStream && localStream.getVideoTracks()[0]);
+  if(entry.audioTr && entry.audioTr.sender.track !== (at || null)){
+    if(!entry.audioTr.sender.track && at) filled = true;
+    entry.audioTr.sender.replaceTrack(at || null).catch(()=>{});
+  }
+  if(entry.videoTr && entry.videoTr.sender.track !== (vt || null)){
+    if(!entry.videoTr.sender.track && vt) filled = true;
+    entry.videoTr.sender.replaceTrack(vt || null).catch(()=>{});
+  }
+  return filled;
+}
+function attachLocalToAll(renegotiate){
+  for(const [id, entry] of calls){
+    const filled = attachLocalTracks(entry);
+    if(renegotiate && filled) negotiate(id);
+  }
+}
+
 function ensurePC(otherId){
   const existing = calls.get(otherId);
   if(existing) return existing.peerConnection;
-  const pc = new RTCPeerConnection({iceServers: ICE_SERVERS});
-  const entry = {peerConnection: pc, close: ()=>{ try{pc.close();}catch(e){} }};
+  const pc = new RTCPeerConnection({iceServers: ICE_SERVERS, iceCandidatePoolSize: 4, bundlePolicy: "max-bundle"});
+  const entry = {peerConnection: pc, audioTr: null, videoTr: null,
+    polite: myUid > otherId,           // 大きいuid側が衝突時に引く（perfect negotiation）
+    makingOffer: false, ignoreOffer: false, pendingNegotiation: false,
+    lastOfferAt: 0, lastRestartReqAt: 0, restartTimer: null, createdAt: Date.now(),
+    close: ()=>{ if(entry.restartTimer) clearTimeout(entry.restartTimer); try{pc.close();}catch(e){} }};
   calls.set(otherId, entry);
-  const audioTr = pc.addTransceiver("audio", {direction:"sendrecv"});
-  const videoTr = pc.addTransceiver("video", {direction:"sendrecv"});
-  const at = localStream && localStream.getAudioTracks()[0];
-  const vt = screenTrack || (localStream && localStream.getVideoTracks()[0]);
-  if(at) audioTr.sender.replaceTrack(at).catch(()=>{});
-  if(vt) videoTr.sender.replaceTrack(vt).catch(()=>{});
   pc.ontrack = (e)=>{
     let stream = remoteStreams.get(otherId);
     if(!stream){ stream = new MediaStream(); remoteStreams.set(otherId, stream); }
     if(!stream.getTracks().some(t=>t.id===e.track.id)) stream.addTrack(e.track);
-    renderSeats();
+    e.track.onunmute = ()=>{ renderSeats(); playAllMedia(); };
+    e.track.onmute = ()=>renderSeats();
+    e.track.onended = ()=>renderSeats();
+    renderSeats(); playAllMedia();
   };
   pc.onicecandidate = (e)=>{
     if(e.candidate) sendSignal(otherId, "ice", JSON.stringify(e.candidate));
   };
-  pc.onconnectionstatechange = ()=>{
-    if(["failed","disconnected","closed"].includes(pc.connectionState)){
-      // Keep the seat; a fresh offer is made when presence/session changes.
+  pc.onnegotiationneeded = ()=>negotiate(otherId);
+  const onState = ()=>{
+    renderSeats();
+    const st = pc.connectionState;
+    if(st === "connected" || st === "completed"){
+      if(entry.restartTimer){ clearTimeout(entry.restartTimer); entry.restartTimer = null; }
+      playAllMedia();
+    }else if(st === "failed"){
+      scheduleRestart(otherId, 800);
+    }else if(st === "disconnected"){
+      scheduleRestart(otherId, 4000);
     }
   };
+  pc.onconnectionstatechange = onState;
+  pc.oniceconnectionstatechange = ()=>{
+    if(pc.iceConnectionState === "failed") scheduleRestart(otherId, 800);
+    else if(pc.iceConnectionState === "disconnected") scheduleRestart(otherId, 4000);
+    renderSeats();
+  };
+  entry.audioTr = pc.addTransceiver("audio", {direction:"sendrecv"});
+  entry.videoTr = pc.addTransceiver("video", {direction:"sendrecv"});
+  attachLocalTracks(entry);
   return pc;
+}
+function scheduleRestart(otherId, delay){
+  const entry = calls.get(otherId);
+  if(!entry || entry.restartTimer) return;
+  entry.restartTimer = setTimeout(()=>{
+    entry.restartTimer = null;
+    const pc = entry.peerConnection;
+    if(["connected","completed","closed"].includes(pc.connectionState)) return;
+    if(myUid < otherId) negotiate(otherId, true);          // 小さいuid側がICE再起動のofferを出す
+    else sendSignal(otherId, "restart-request", "");        // 相手に再起動をお願いする
+  }, delay);
+}
+async function negotiate(otherId, iceRestart){
+  const entry = calls.get(otherId);
+  if(!entry) return;
+  const pc = entry.peerConnection;
+  if(entry.makingOffer || pc.signalingState !== "stable"){ entry.pendingNegotiation = true; return; }
+  try{
+    entry.makingOffer = true;
+    attachLocalTracks(entry);
+    await pc.setLocalDescription(await pc.createOffer(iceRestart ? {iceRestart:true} : undefined));
+    entry.lastOfferAt = Date.now();
+    sendSignal(otherId, "offer", JSON.stringify(pc.localDescription));
+  }catch(e){
+  }finally{
+    entry.makingOffer = false;
+    if(entry.pendingNegotiation){ entry.pendingNegotiation = false; negotiate(otherId); }
+  }
 }
 function sendSignal(to, type, data){
   if(!fsReady || !roomRef) return;
@@ -520,28 +639,31 @@ function sendSignal(to, type, data){
     fromSession: mySession, toSession: peerSessions.get(to) || "",
     at: Date.now()}).catch(()=>{});
 }
-async function maybeOffer(otherId){
-  if(!myUid || myUid > otherId) return; // smaller uid calls, avoids glare
-  const pc = ensurePC(otherId);
-  if(pc.signalingState !== "stable" || pc.localDescription) return;
-  try{
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    sendSignal(otherId, "offer", JSON.stringify(pc.localDescription));
-  }catch(e){}
-}
-async function handleSignal(sig){
+function handleSignal(sig){
   const from = sig.from;
   if(!from || from === myUid) return;
+  const prev = signalChains.get(from) || Promise.resolve();
+  const next = prev.then(()=>handleSignalNow(sig)).catch(()=>{});
+  signalChains.set(from, next);
+}
+async function handleSignalNow(sig){
+  const from = sig.from;
   if(sig.toSession && sig.toSession !== mySession) return;
+  const knownSession = peerSessions.get(from);
+  if(sig.fromSession && knownSession && sig.fromSession !== knownSession) return; // 古いセッションの残り
+  await iceReady;
   const pc = ensurePC(from);
+  const entry = calls.get(from);
   try{
     if(sig.type === "offer"){
-      if(pc.signalingState !== "stable") return;
+      const collision = entry.makingOffer || pc.signalingState !== "stable";
+      entry.ignoreOffer = !entry.polite && collision;
+      if(entry.ignoreOffer) return;
+      if(collision) await pc.setLocalDescription({type:"rollback"});
       await pc.setRemoteDescription(JSON.parse(sig.data));
       await flushIce(from, pc);
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
+      attachLocalTracks(entry); // answerに自分の映像・音声の枠を確実に入れる
+      await pc.setLocalDescription(await pc.createAnswer());
       sendSignal(from, "answer", JSON.stringify(pc.localDescription));
     }else if(sig.type === "answer"){
       if(pc.signalingState === "have-local-offer"){
@@ -550,8 +672,10 @@ async function handleSignal(sig){
       }
     }else if(sig.type === "ice"){
       const cand = JSON.parse(sig.data);
-      if(pc.remoteDescription) await pc.addIceCandidate(cand).catch(()=>{});
+      if(pc.remoteDescription) await pc.addIceCandidate(cand).catch(()=>{ if(!entry.ignoreOffer) {} });
       else { const q = iceQueues.get(from) || []; q.push(cand); iceQueues.set(from, q); }
+    }else if(sig.type === "restart-request"){
+      negotiate(from, true);
     }
   }catch(e){}
 }
@@ -562,14 +686,37 @@ async function flushIce(from, pc){
 function ensureCalls(){
   for(const p of roster){
     if(p.id === myPeerId || p.id === myUid) continue;
-    maybeOffer(p.id);
+    const isNew = !calls.has(p.id);
+    ensurePC(p.id);
+    if(isNew && myUid < p.id) negotiate(p.id);
   }
   for(const id of [...calls.keys()]){
     if(!roster.some(p=>p.id===id)){
       try{calls.get(id).close();}catch(e){}
-      calls.delete(id); remoteStreams.delete(id); iceQueues.delete(id);
+      calls.delete(id); remoteStreams.delete(id); iceQueues.delete(id); signalChains.delete(id);
     }
   }
+}
+function startWatchdog(){
+  if(watchdogTimer) return;
+  watchdogTimer = setInterval(()=>{
+    if(!inRoom || !fsReady) return;
+    ensureCalls();
+    const now = Date.now();
+    for(const [id, entry] of calls){
+      const pc = entry.peerConnection;
+      const st = pc.connectionState;
+      if(["connected","completed","closed"].includes(st)) continue;
+      if(now - entry.createdAt < 8000) continue;              // 最初の接続を待つ
+      if(now - entry.lastOfferAt < 10000) continue;           // offer直後は待つ
+      if(pc.signalingState !== "stable") continue;
+      if(myUid < id) negotiate(id, true);
+      else if(now - entry.lastRestartReqAt > 10000){
+        entry.lastRestartReqAt = now;
+        sendSignal(id, "restart-request", "");
+      }
+    }
+  }, 4000);
 }
 function setupPeerEvents(){ /* Firestore listeners are set up in connectFirestore */ }
 
@@ -581,11 +728,13 @@ async function connectFirestore(){
     const cred = await firebase.auth().signInAnonymously();
     myUid = cred.user.uid;
     myPeerId = myUid;
+    await iceReady;
     roomRef = db.collection("studyRooms").doc(roomCode);
     await roomRef.set({createdAtMs: Date.now()}, {merge:true});
     fsReady = true; fsError = "";
     writePresence();
     heartbeatTimer = setInterval(()=>{ if(inRoom) writePresence(); }, 5000);
+    startWatchdog();
 
     unsubs.push(roomRef.collection("participants").onSnapshot((snap)=>{
       const now = Date.now();
@@ -600,7 +749,7 @@ async function connectFirestore(){
           const prev = peerSessions.get(doc.id);
           if(prev && prev !== d.session && calls.has(doc.id)){
             try{calls.get(doc.id).close();}catch(e){}
-            calls.delete(doc.id); remoteStreams.delete(doc.id);
+            calls.delete(doc.id); remoteStreams.delete(doc.id); iceQueues.delete(doc.id); signalChains.delete(doc.id);
           }
           peerSessions.set(doc.id, d.session || "");
         }
@@ -692,6 +841,7 @@ async function join(){
   // Enter the room immediately. Firestore connection and camera/mic
   // start in the background, so this screen can never get stuck.
   inRoom = true; joinAt = Date.now();
+  camOn = false; micOn = false; // メディアが取れるまではOFFとして伝える（「映像を待ってる」防止）
   myPeerId = "me-" + mySession;
   isHost = false;
   $("myGoal").value = myGoal();
@@ -702,8 +852,8 @@ async function join(){
   timer = {mode:"focus",durationSec:1500,endsAt:null,remainingSec:1500,running:false};
   enterRoom(true, true);
   connectFirestore();
-  if(previewStream){ previewStream.getTracks().forEach(t=>t.stop()); previewStream=null; }
-  acquireMedia(wantCam, wantMic).then((stream)=>{
+  const reuse = previewStream; previewStream = null;
+  (reuse ? Promise.resolve(reuse) : acquireMedia(wantCam, wantMic)).then((stream)=>{
     if(!inRoom){ if(stream) stream.getTracks().forEach(t=>t.stop()); return; }
     localStream = stream;
     const hasCam = !!(stream && stream.getVideoTracks().length);
@@ -715,14 +865,7 @@ async function join(){
     }
     if((wantCam && !hasCam) || (wantMic && !hasMic))
       showMediaError("カメラかマイクが使えなかったよ。許可を確認して、下のボタンからもう一度ためせるよ。");
-    // Attach tracks to any peer connections already created.
-    for(const call of calls.values()){
-      const senders = call.peerConnection.getSenders();
-      const at = stream && stream.getAudioTracks()[0];
-      const vt = stream && stream.getVideoTracks()[0];
-      if(at && senders[0]) senders[0].replaceTrack(at).catch(()=>{});
-      if(vt && senders[1]) senders[1].replaceTrack(vt).catch(()=>{});
-    }
+    attachLocalToAll(true); // 空枠にトラックが入ったら再交渉して確実に送る
     updateControlButtons(); pushPresence(); renderSeats();
   });
 }
@@ -740,6 +883,15 @@ function enterRoom(hasCam, hasMic){
 $("joinBtn").addEventListener("click", join);
 
 // ---------- rendering ----------
+const seatEls = new Map(); // id -> {fig, video, audio, avatar, sub, tag, badge, tagHtml, badgeHtml}
+function connLabel(id){
+  const entry = calls.get(id);
+  if(!entry) return "接続を準備中…";
+  const st = entry.peerConnection.connectionState;
+  if(st === "connected" || st === "completed") return "";
+  if(st === "failed" || st === "disconnected") return "再接続中…";
+  return "接続中…";
+}
 function renderSeats(){
   const seats = $("seats");
   const list = roster.length ? roster : [myPresence()];
@@ -747,40 +899,78 @@ function renderSeats(){
   seats.id = "seats";
   $("countLabel").textContent = list.length + "人が勉強中";
   $("alone").classList.toggle("hidden", list.length > 1);
-  seats.innerHTML = list.map((p)=>{
-    const isMe = p.id === myPeerId;
-    return '<figure class="seat'+((pinnedId===p.id||p.sharing)?' pinned':'')+'" data-seat="'+esc(p.id)+'" style="margin:0" title="タップで大きく表示">'
-      + '<div class="avatar"><span class="face" style="background:'+avatarColor(p.id)+'">'+esc((p.name||"?").slice(0,1))+'</span>'
-      + '<span class="sub">'+(p.camOn ? "映像を待ってる…" : "カメラOFF")+'</span></div>'
-      + (p.sharing ? '<span class="badge">画面共有中</span>' : (p.hand ? '<span class="badge">✋ 手を挙げてる</span>' : (p.status ? '<span class="badge">'+esc(p.status)+'</span>' : "")))
-      + '<figcaption class="tag">'+(p.muted ? "🔇 " : "")+esc(p.name)+(isMe ? "（あなた）" : "")
-      + (p.goal ? '<span class="goal">'+esc(p.goal)+'</span>' : "")
-      + '</figcaption></figure>';
-  }).join("");
-  seats.querySelectorAll(".seat").forEach(fig=>fig.addEventListener("click",()=>{
-    pinnedId = pinnedId === fig.dataset.seat ? "" : fig.dataset.seat; renderSeats();
-  }));
-  $("qualityLabel").textContent = "接続中：" + list.length + "人 ・ " + (fsReady ? "Firestoreにつながってるよ" : "接続を準備中…（部屋には入れてるよ）");
-  // Attach streams after building DOM.
+  const seen = new Set();
   for(const p of list){
-    const fig = seats.querySelector('[data-seat="'+CSS.escape(p.id)+'"]');
-    if(!fig) continue;
+    seen.add(p.id);
     const isMe = p.id === myPeerId;
-    const stream = isMe ? localStream : remoteStreams.get(p.id);
-    if(stream && (p.camOn || p.sharing) && stream.getVideoTracks().length){
+    let el = seatEls.get(p.id);
+    if(!el){
+      const fig = document.createElement("figure");
+      fig.className = "seat"; fig.style.margin = "0"; fig.title = "タップで大きく表示";
+      fig.dataset.seat = p.id;
+      const avatar = document.createElement("div"); avatar.className = "avatar";
+      const face = document.createElement("span"); face.className = "face";
+      const sub = document.createElement("span"); sub.className = "sub";
+      avatar.append(face, sub);
       const video = document.createElement("video");
-      video.autoplay = true; video.playsInline = true; video.muted = isMe;
-      if(isMe && !p.sharing) video.className = "mirror";
-      video.srcObject = stream;
-      fig.querySelector(".avatar").replaceWith(video);
-      video.play().catch(()=>{});
-    }else if(!isMe && stream && stream.getAudioTracks().length){
+      video.autoplay = true; video.playsInline = true; video.muted = true; // 音はaudio要素から（自動再生対策）
+      video.setAttribute("playsinline", ""); video.classList.add("hidden");
       const audio = document.createElement("audio");
-      audio.autoplay = true; audio.srcObject = stream;
-      fig.appendChild(audio);
-      audio.play().catch(()=>{});
+      audio.autoplay = true;
+      const badge = document.createElement("span"); badge.className = "badge hidden";
+      const tag = document.createElement("figcaption"); tag.className = "tag";
+      fig.append(avatar, video, audio, badge, tag);
+      fig.addEventListener("click", ()=>{
+        pinnedId = pinnedId === p.id ? "" : p.id; renderSeats(); playAllMedia();
+      });
+      el = {fig, video, audio, avatar, face, sub, tag, badge, tagHtml:"", badgeHtml:""};
+      seatEls.set(p.id, el);
+    }
+    seats.appendChild(el.fig); // 順番を保ちつつ要素は作り直さない
+    el.fig.classList.toggle("pinned", pinnedId === p.id || !!p.sharing);
+    el.face.style.background = avatarColor(p.id);
+    el.face.textContent = (p.name || "?").slice(0,1);
+    const stream = isMe ? localStream : remoteStreams.get(p.id);
+    const vTrack = stream && stream.getVideoTracks().find(t=>t.readyState === "live");
+    const showVideo = !!(vTrack && (p.camOn || p.sharing));
+    if(el.video.srcObject !== (stream || null)) el.video.srcObject = stream || null;
+    el.video.classList.toggle("hidden", !showVideo);
+    el.video.classList.toggle("mirror", isMe && !p.sharing);
+    el.avatar.classList.toggle("hidden", showVideo);
+    if(showVideo && el.video.paused) playMedia(el.video);
+    // 音声は映像と分けて常に出す（カメラOFFでも声が聞こえる）
+    if(!isMe){
+      if(el.audio.srcObject !== (stream || null)) el.audio.srcObject = stream || null;
+      if(stream && stream.getAudioTracks().length && el.audio.paused) playMedia(el.audio);
+    }else if(el.audio.srcObject){ el.audio.srcObject = null; }
+    let subText = "";
+    if(!showVideo){
+      if(p.camOn || p.sharing)
+        subText = isMe ? "カメラを準備中…" : (connLabel(p.id) || "映像を待ってる…");
+      else subText = "カメラOFF";
+      if(!isMe && !p.camOn && connLabel(p.id)) subText += "（" + connLabel(p.id) + "）";
+    }
+    if(el.sub.textContent !== subText) el.sub.textContent = subText;
+    const badgeHtml = p.sharing ? "画面共有中" : (p.hand ? "✋ 手を挙げてる" : (p.status ? esc(p.status) : ""));
+    if(el.badgeHtml !== badgeHtml){
+      el.badgeHtml = badgeHtml;
+      el.badge.innerHTML = badgeHtml;
+      el.badge.classList.toggle("hidden", !badgeHtml);
+    }
+    const tagHtml = (p.muted ? "🔇 " : "") + esc(p.name) + (isMe ? "（あなた）" : "")
+      + (p.goal ? '<span class="goal">' + esc(p.goal) + "</span>" : "");
+    if(el.tagHtml !== tagHtml){ el.tagHtml = tagHtml; el.tag.innerHTML = tagHtml; }
+  }
+  for(const [id, el] of [...seatEls]){
+    if(!seen.has(id)){
+      el.video.srcObject = null; el.audio.srcObject = null;
+      el.fig.remove(); seatEls.delete(id);
     }
   }
+  const states = list.filter(p=>p.id!==myPeerId).map(p=>connLabel(p.id)).filter(Boolean);
+  $("qualityLabel").textContent = "接続中：" + list.length + "人 ・ "
+    + (fsReady ? "Firestoreにつながってるよ" : "接続を準備中…（部屋には入れてるよ）")
+    + (states.length ? " ・ 友達と" + states[0] : (list.length>1 ? " ・ 友達とつながってるよ" : ""));
 }
 function renderChat(){
   const html = messages.length
@@ -894,13 +1084,7 @@ function pushPresence(){
 async function addTracks(stream){
   const merged = new MediaStream([...(localStream?localStream.getTracks():[]), ...stream.getTracks()]);
   localStream = merged;
-  for(const call of calls.values()){
-    const senders = call.peerConnection.getSenders();
-    for(const track of stream.getTracks()){
-      const sender = track.kind === "audio" ? senders[0] : senders[1];
-      if(sender) sender.replaceTrack(track).catch(()=>{});
-    }
-  }
+  attachLocalToAll(true); // 新しいトラックが空枠に入ったら再交渉
   ensureCalls();
   renderSeats();
 }
@@ -912,6 +1096,7 @@ $("micBtn").addEventListener("click", async ()=>{
     if(!stream){ showMediaError("マイクが使えなかったよ。ブラウザの許可を確認してみてね。"); return; }
     micOn = true; await addTracks(stream);
   }
+  attachLocalToAll(true);
   updateControlButtons(); pushPresence();
 });
 $("camBtn").addEventListener("click", async ()=>{
@@ -923,15 +1108,12 @@ $("camBtn").addEventListener("click", async ()=>{
     if(!stream){ showMediaError("カメラが使えなかったよ。ブラウザの許可を確認してみてね。"); return; }
     camOn = true; await addTracks(stream);
   }
+  attachLocalToAll(true);
   updateControlButtons(); pushPresence();
 });
 function stopSharing(){
   if(screenTrack){ screenTrack.stop(); screenTrack = null; }
-  const camTrack = localStream ? (localStream.getVideoTracks()[0] || null) : null;
-  for(const call of calls.values()){
-    const sender = call.peerConnection.getSenders()[1];
-    if(sender) sender.replaceTrack(camTrack).catch(()=>{});
-  }
+  attachLocalToAll(false);
   sharing = false; updateControlButtons(); pushPresence();
 }
 $("shareBtn").addEventListener("click", async ()=>{
@@ -942,10 +1124,7 @@ $("shareBtn").addEventListener("click", async ()=>{
     if(!track) return;
     screenTrack = track;
     track.onended = stopSharing;
-    for(const call of calls.values()){
-      const sender = call.peerConnection.getSenders()[1];
-      if(sender) sender.replaceTrack(track).catch(()=>{});
-    }
+    attachLocalToAll(true);
     sharing = true; updateControlButtons(); pushPresence(); renderSeats();
   }catch(e){
     showMediaError("画面共有ができなかったよ。この端末では使えないかもしれない。");
@@ -1109,7 +1288,11 @@ $("leaveBtn").addEventListener("click", ()=>{
     roomRef.collection("participants").doc(myUid).delete().catch(()=>{});
   fsReady = false; roomRef = null;
   for(const call of calls.values()){ try{call.close();}catch(e){} }
-  calls.clear(); remoteStreams.clear(); peerSessions.clear(); iceQueues.clear();
+  calls.clear(); remoteStreams.clear(); peerSessions.clear(); iceQueues.clear(); signalChains.clear();
+  if(watchdogTimer){ clearInterval(watchdogTimer); watchdogTimer = null; }
+  for(const el of seatEls.values()){ el.video.srcObject = null; el.audio.srcObject = null; el.fig.remove(); }
+  seatEls.clear();
+  $("soundBtn").classList.add("hidden");
   seenEvents.clear(); seenSignals.clear();
   if(localStream){ localStream.getTracks().forEach(t=>t.stop()); localStream = null; }
   if(screenTrack){ screenTrack.stop(); screenTrack = null; }
