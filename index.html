@@ -7,7 +7,9 @@
 <meta name="description" content="友達と同じ部屋に入って、いっしょに勉強している感じでビデオ通話できるアプリ。部屋IDを教え合って入室できます。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@400;700;800&display=swap" rel="stylesheet">
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <style>
 :root{--bg:#141b36;--surface:#232c4f;--surface2:#2b3560;--text:#f5eedd;--dim:#b9bede;--border:rgba(245,238,221,.16);--accent:#ffb454;--on-accent:#3a2403;--sage:#8fce9b;--danger:#ff7a6b}
 *{box-sizing:border-box}html,body{margin:0;padding:0}
@@ -154,7 +156,7 @@ input[type=range]{accent-color:var(--accent)}
     <button class="btn" id="previewBtn" type="button" style="width:100%">📹 カメラをテストする</button>
     <p class="small" id="focusRecord"></p>
     <button class="btn-accent" id="joinBtn" type="button">部屋に入る</button>
-    <p class="small">入るときにカメラとマイクの許可を求められるよ。映像は友達と直接つながるだけで、録画はされないよ。<br>最初に入った人が部屋を出ると、部屋は終わるよ。</p>
+    <p class="small">入るときにカメラとマイクの許可を求められるよ。映像は友達と直接つながるだけで、録画はされないよ。<br>部屋IDが同じ人同士でつながるよ。誰が先に入っても大丈夫だよ。</p>
   </div>
 </section>
 
@@ -263,7 +265,13 @@ input[type=range]{accent-color:var(--accent)}
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-const HOST_PREFIX = "study-together-video-room-";
+const FIREBASE_CONFIG = {apiKey: "AIzaSyDwySkzZHuGsHWwseK3BbSXn14jfq28fU8",
+  authDomain: "web-c13a3.firebaseapp.com",
+  projectId: "web-c13a3",
+  storageBucket: "web-c13a3.firebasestorage.app",
+  messagingSenderId: "433843683013",
+  appId: "1:433843683013:web:7e27a4a9144b8fee0b7aac"};
+const ICE_SERVERS = [{urls:["stun:stun.l.google.com:19302","stun:stun1.l.google.com:19302","stun:stun2.l.google.com:19302"]}];
 const AVATAR_COLORS = ["#ffb454","#8fce9b","#7ab8ff","#ff9db1","#c3a6ff","#ffd166","#6fe3d4"];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 function avatarColor(seed){let h=0;for(const c of String(seed))h=(h*31+c.charCodeAt(0))>>>0;return AVATAR_COLORS[h%AVATAR_COLORS.length];}
@@ -379,112 +387,83 @@ function showMediaError(text){
 $("mediaErrorClose").addEventListener("click", ()=>$("mediaError").classList.add("hidden"));
 
 // ---------- peer setup ----------
-function peerOptions(){
-  return {debug: 0, config: {iceServers: [
-    {urls:["stun:stun.l.google.com:19302","stun:stun1.l.google.com:19302","stun:stun2.l.google.com:19302"]},
-    {urls:"turn:0.peerjs.com:3478", username:"peerjs", credential:"peerjsp"},
-    {urls:"turns:0.peerjs.com:5349", username:"peerjs", credential:"peerjsp"},
-  ]}};
-}
-function outgoingStream(){
-  if(localStream && localStream.getTracks().length) return localStream;
-  return new MediaStream();
-}
-function callPeer(otherId){
-  if(calls.has(otherId) || otherId === myPeerId) return;
-  const call = peer.call(otherId, outgoingStream());
-  if(!call) return;
-  registerCall(otherId, call);
-}
-function registerCall(otherId, call){
-  calls.set(otherId, call);
-  call.on("stream", (stream)=>{ remoteStreams.set(otherId, stream); renderSeats(); });
-  call.on("close", ()=>{ calls.delete(otherId); remoteStreams.delete(otherId); renderSeats(); });
-  call.on("error", ()=>{});
-  if(screenTrack){
-    const sender = call.peerConnection?.getSenders().find(s=>s.track && s.track.kind==="video");
-    if(sender) sender.replaceTrack(screenTrack).catch(()=>{});
-  }
-}
-function ensureCalls(){
-  for(const p of roster){
-    if(p.id === myPeerId) continue;
-    // Smaller id places the call, to avoid both sides calling at once.
-    if(myPeerId < p.id) callPeer(p.id);
-  }
-  for(const id of [...calls.keys()]){
-    if(!roster.some(p=>p.id===id)){ try{calls.get(id).close();}catch(e){} calls.delete(id); remoteStreams.delete(id); }
-  }
-}
+// ---------- Firestore room (presence / shared state / WebRTC signaling) ----------
+let db = null, roomRef = null, myUid = "", mySession = Math.random().toString(36).slice(2,10);
+let inRoom = false, fsReady = false, fsError = "";
+let unsubs = [], heartbeatTimer = null, presenceWriteTimer = null;
+let stateVersion = 0, clearAt = 0, joinAt = 0;
+const seenEvents = new Set(), seenSignals = new Set();
+const peerSessions = new Map(); // uid -> session
+const iceQueues = new Map();
 
-// Host: relay roster / chat / timer to everyone.
-function hostBroadcast(msg){
-  for(const conn of dataConns.values()){ try{ conn.send(msg); }catch(e){} }
-}
-function hostSyncAll(){
-  const payload = {type:"sync", roster, timer, messages: messages.slice(-100), todos, strokes: strokes.slice(-300), timerAuto, timerSets};
-  hostBroadcast(payload);
-  applySync(payload);
-}
-function applySync(payload){
-  roster = payload.roster || roster;
-  timer = payload.timer || timer;
-  const prevCount = messages.length;
-  messages = payload.messages || messages;
-  todos = payload.todos || todos; strokes = payload.strokes || strokes;
-  timerAuto = !!payload.timerAuto; timerSets = payload.timerSets || 0;
-  if(messages.length > prevCount && !$("chatMobile").classList.contains("open") && window.innerWidth < 768){
-    unread += messages.length - prevCount;
-    $("unreadBadge").textContent = unread; $("unreadBadge").classList.remove("hidden");
-  }
-  renderSeats(); renderChat(); renderTimer(); renderTodos(); drawBoard();
+function renderAll(){ renderSeats(); renderChat(); renderTimer(); renderTodos(); drawBoard();
   $("autoBtn").textContent = "自動サイクル " + (timerAuto ? "ON" : "OFF");
-  $("setCount").textContent = "セット " + timerSets;
-  ensureCalls();
+  $("setCount").textContent = "セット " + timerSets; }
+function hostSyncAll(){ renderAll(); writeState(); }
+function applySync(payload){ /* kept for compatibility: merge shared state */
+  if(payload.timer) timer = payload.timer;
+  if(payload.todos) todos = payload.todos;
+  timerAuto = !!payload.timerAuto; timerSets = payload.timerSets || 0;
+  renderAll();
+}
+function writeState(){
+  if(!fsReady || !roomRef) return;
+  stateVersion = Math.max(Date.now(), stateVersion + 1);
+  roomRef.set({timer, todos, timerAuto, timerSets, focusMinutes,
+    stateVersion, updatedBy: myUid, updatedAtMs: Date.now()}, {merge:true})
+    .catch(()=>{});
+}
+function writePresence(){
+  if(!fsReady || !roomRef || !myUid) return;
+  const p = myPresence();
+  roomRef.collection("participants").doc(myUid).set(
+    {...p, session: mySession, updatedAtMs: Date.now()}, {merge:true}).catch(()=>{});
+}
+function writePresenceSoon(){
+  if(presenceWriteTimer) return;
+  presenceWriteTimer = setTimeout(()=>{ presenceWriteTimer = null; writePresence(); }, 400);
+}
+function addEvent(ev){
+  if(!fsReady || !roomRef) return;
+  const id = ev.id || (Date.now().toString(36) + Math.random().toString(36).slice(2,8));
+  roomRef.collection("events").doc(id).set({...ev, id, from: myUid, at: ev.at || Date.now()})
+    .catch(()=>{});
 }
 function sendToHost(msg){
-  if(isHost){ handleHostMessage(myPeerId, msg); return; }
-  if(hostConn && hostConn.open) hostConn.send(msg);
-}
-function handleHostMessage(fromId, msg){
-  if(!isHost || !msg || typeof msg !== "object") return;
-  if(msg.type === "presence"){
-    const p = msg.presence;
-    if(!p || p.id !== fromId) return;
-    const i = roster.findIndex(r=>r.id===fromId);
-    if(i >= 0) roster[i] = p; else { roster.push(p); messages.push({id:Date.now()+Math.random(),fromId:"system",name:"お知らせ",text:p.name+" が入室したよ",at:Date.now()}); }
-    hostSyncAll();
-  }else if(msg.type === "chat"){
-    const text = String(msg.text || "").trim().slice(0,200);
-    if(!text) return;
-    const sender = roster.find(r=>r.id===fromId);
-    messages.push({id: Date.now()+Math.random(), fromId, name: sender ? sender.name : "ゲスト", text, at: Date.now()});
-    messages = messages.slice(-100);
-    hostSyncAll();
-  }else if(msg.type === "todo"){
-    if(msg.action === "add" && String(msg.text||"").trim()) todos.push({id:Date.now()+Math.random(),text:String(msg.text).trim().slice(0,80),done:false});
+  if(!msg) return;
+  if(msg.type === "presence"){ writePresenceSoon(); return; }
+  if(msg.type === "chat"){
+    const text = String(msg.text||"").trim().slice(0,200); if(!text) return;
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2,8);
+    const m = {id, fromId: myUid || myPeerId, name: myName(), text, at: Date.now()};
+    messages.push(m); messages = messages.slice(-100); seenEvents.add(id); renderChat();
+    addEvent({id, kind:"chat", name:m.name, text, at:m.at});
+    return;
+  }
+  if(msg.type === "todo"){
+    if(msg.action === "add" && String(msg.text||"").trim())
+      todos.push({id: Date.now()+Math.random(), text:String(msg.text).trim().slice(0,80), done:false});
     if(msg.action === "toggle"){ const t=todos.find(x=>x.id===msg.id); if(t) t.done=!t.done; }
     if(msg.action === "remove") todos = todos.filter(x=>x.id!==msg.id);
-    hostSyncAll();
-  }else if(msg.type === "stroke"){
-    if(msg.clear) strokes = [];
-    else if(msg.stroke) strokes.push(msg.stroke);
-    strokes = strokes.slice(-300); hostSyncAll();
-  }else if(msg.type === "reaction"){
-    hostBroadcast({type:"reaction", emoji:String(msg.emoji||"👍").slice(0,4)});
-    showReaction(String(msg.emoji||"👍").slice(0,4));
-  }else if(msg.type === "timerAuto"){
-    timerAuto = !!msg.value; hostSyncAll();
-  }else if(msg.type === "timer"){
-    applyTimerCommand(msg.command, msg.mode, msg.durationSec);
-    hostSyncAll();
-  }else if(msg.type === "leave"){
-    const gone = roster.find(r=>r.id===fromId);
-    roster = roster.filter(r=>r.id!==fromId);
-    if(gone) messages.push({id:Date.now()+Math.random(),fromId:"system",name:"お知らせ",text:gone.name+" が退出したよ",at:Date.now()});
-    hostSyncAll();
+    renderTodos(); writeState(); return;
   }
+  if(msg.type === "stroke"){
+    if(msg.clear){ clearAt = Date.now(); strokes = []; drawBoard();
+      addEvent({kind:"clear", at:clearAt}); }
+    else if(msg.stroke){ const st = {...msg.stroke, id: Date.now().toString(36)+Math.random().toString(36).slice(2,8), at: Date.now()};
+      strokes.push(st); strokes = strokes.slice(-300); drawBoard();
+      addEvent({id:st.id, kind:"stroke", stroke:st, at:st.at}); }
+    return;
+  }
+  if(msg.type === "reaction"){
+    const emoji = String(msg.emoji||"👍").slice(0,4);
+    showReaction(emoji); addEvent({kind:"reaction", emoji}); return;
+  }
+  if(msg.type === "timerAuto"){ timerAuto = !!msg.value; renderAll(); writeState(); return; }
+  if(msg.type === "timer"){ applyTimerCommand(msg.command, msg.mode, msg.durationSec); renderTimer(); writeState(); return; }
+  if(msg.type === "leave"){ return; }
 }
+function handleHostMessage(fromId, msg){ sendToHost(msg); }
 function applyTimerCommand(command, mode, durationSec){
   const now = Date.now();
   if(command === "start"){
@@ -505,207 +484,257 @@ function applyTimerCommand(command, mode, durationSec){
   }
 }
 
-function setupPeerEvents(){
-  peer.on("call", (call)=>{
-    registerCall(call.peer, call);
-    call.answer(outgoingStream());
-  });
-  peer.on("connection", (conn)=>{ // host side
-    conn.on("open", ()=>{
-      dataConns.set(conn.peer, conn);
-      try{ conn.send({type:"sync", roster, timer, messages: messages.slice(-100), todos, strokes: strokes.slice(-300), timerAuto, timerSets}); }catch(e){}
-    });
-    conn.on("data", (msg)=>{
-      if(msg && msg.type === "hello"){
-        const p = msg.presence;
-        if(p && p.id === conn.peer && !roster.some(r=>r.id===p.id)) roster.push(p);
-        dataConns.set(conn.peer, conn);
-        hostSyncAll();
-        return;
-      }
-      handleHostMessage(conn.peer, msg);
-    });
-    conn.on("close", ()=>{
-      dataConns.delete(conn.peer);
-      roster = roster.filter(r=>r.id!==conn.peer);
-      hostSyncAll();
-    });
-    conn.on("error", ()=>{});
-  });
-  peer.on("disconnected", ()=>{ try{ peer.reconnect(); }catch(e){} });
-  peer.on("error", (err)=>{
-    if(joining) return; // join errors are handled in join()
-    if(err && err.type === "peer-unavailable") return;
-    showMediaError("接続で問題が起きたみたい。ページを開き直してみてね。");
-  });
+// --- WebRTC mesh, signaling through Firestore ---
+function ensurePC(otherId){
+  const existing = calls.get(otherId);
+  if(existing) return existing.peerConnection;
+  const pc = new RTCPeerConnection({iceServers: ICE_SERVERS});
+  const entry = {peerConnection: pc, close: ()=>{ try{pc.close();}catch(e){} }};
+  calls.set(otherId, entry);
+  const audioTr = pc.addTransceiver("audio", {direction:"sendrecv"});
+  const videoTr = pc.addTransceiver("video", {direction:"sendrecv"});
+  const at = localStream && localStream.getAudioTracks()[0];
+  const vt = screenTrack || (localStream && localStream.getVideoTracks()[0]);
+  if(at) audioTr.sender.replaceTrack(at).catch(()=>{});
+  if(vt) videoTr.sender.replaceTrack(vt).catch(()=>{});
+  pc.ontrack = (e)=>{
+    let stream = remoteStreams.get(otherId);
+    if(!stream){ stream = new MediaStream(); remoteStreams.set(otherId, stream); }
+    if(!stream.getTracks().some(t=>t.id===e.track.id)) stream.addTrack(e.track);
+    renderSeats();
+  };
+  pc.onicecandidate = (e)=>{
+    if(e.candidate) sendSignal(otherId, "ice", JSON.stringify(e.candidate));
+  };
+  pc.onconnectionstatechange = ()=>{
+    if(["failed","disconnected","closed"].includes(pc.connectionState)){
+      // Keep the seat; a fresh offer is made when presence/session changes.
+    }
+  };
+  return pc;
 }
+function sendSignal(to, type, data){
+  if(!fsReady || !roomRef) return;
+  roomRef.collection("signals").add({
+    from: myUid, to, type, data: String(data).slice(0,20000),
+    fromSession: mySession, toSession: peerSessions.get(to) || "",
+    at: Date.now()}).catch(()=>{});
+}
+async function maybeOffer(otherId){
+  if(!myUid || myUid > otherId) return; // smaller uid calls, avoids glare
+  const pc = ensurePC(otherId);
+  if(pc.signalingState !== "stable" || pc.localDescription) return;
+  try{
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    sendSignal(otherId, "offer", JSON.stringify(pc.localDescription));
+  }catch(e){}
+}
+async function handleSignal(sig){
+  const from = sig.from;
+  if(!from || from === myUid) return;
+  if(sig.toSession && sig.toSession !== mySession) return;
+  const pc = ensurePC(from);
+  try{
+    if(sig.type === "offer"){
+      if(pc.signalingState !== "stable") return;
+      await pc.setRemoteDescription(JSON.parse(sig.data));
+      await flushIce(from, pc);
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      sendSignal(from, "answer", JSON.stringify(pc.localDescription));
+    }else if(sig.type === "answer"){
+      if(pc.signalingState === "have-local-offer"){
+        await pc.setRemoteDescription(JSON.parse(sig.data));
+        await flushIce(from, pc);
+      }
+    }else if(sig.type === "ice"){
+      const cand = JSON.parse(sig.data);
+      if(pc.remoteDescription) await pc.addIceCandidate(cand).catch(()=>{});
+      else { const q = iceQueues.get(from) || []; q.push(cand); iceQueues.set(from, q); }
+    }
+  }catch(e){}
+}
+async function flushIce(from, pc){
+  const q = iceQueues.get(from) || []; iceQueues.delete(from);
+  for(const c of q) await pc.addIceCandidate(c).catch(()=>{});
+}
+function ensureCalls(){
+  for(const p of roster){
+    if(p.id === myPeerId || p.id === myUid) continue;
+    maybeOffer(p.id);
+  }
+  for(const id of [...calls.keys()]){
+    if(!roster.some(p=>p.id===id)){
+      try{calls.get(id).close();}catch(e){}
+      calls.delete(id); remoteStreams.delete(id); iceQueues.delete(id);
+    }
+  }
+}
+function setupPeerEvents(){ /* Firestore listeners are set up in connectFirestore */ }
+
+async function connectFirestore(){
+  try{
+    if(typeof firebase === "undefined") throw new Error("firebase-not-loaded");
+    if(!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
+    db = firebase.firestore();
+    const cred = await firebase.auth().signInAnonymously();
+    myUid = cred.user.uid;
+    myPeerId = myUid;
+    roomRef = db.collection("studyRooms").doc(roomCode);
+    await roomRef.set({createdAtMs: Date.now()}, {merge:true});
+    fsReady = true; fsError = "";
+    writePresence();
+    heartbeatTimer = setInterval(()=>{ if(inRoom) writePresence(); }, 5000);
+
+    unsubs.push(roomRef.collection("participants").onSnapshot((snap)=>{
+      const now = Date.now();
+      const list = [];
+      snap.forEach((doc)=>{
+        const d = doc.data();
+        if(doc.id !== myUid && now - (d.updatedAtMs||0) > 20000) return; // stale
+        list.push({id: doc.id, name: d.name||"ゲスト", goal: d.goal||"",
+          muted: !!d.muted, camOn: !!d.camOn, sharing: !!d.sharing,
+          status: d.status||"", hand: !!d.hand});
+        if(doc.id !== myUid){
+          const prev = peerSessions.get(doc.id);
+          if(prev && prev !== d.session && calls.has(doc.id)){
+            try{calls.get(doc.id).close();}catch(e){}
+            calls.delete(doc.id); remoteStreams.delete(doc.id);
+          }
+          peerSessions.set(doc.id, d.session || "");
+        }
+      });
+      if(!list.some(p=>p.id===myUid)) list.unshift(myPresence());
+      const before = roster.length;
+      roster = list;
+      renderSeats(); ensureCalls();
+      if(roster.length !== before) renderChat();
+    }, (err)=>{ fsError = err && err.code || "error"; showFsNotice(); }));
+
+    unsubs.push(roomRef.onSnapshot((doc)=>{
+      const d = doc.data(); if(!d) return;
+      if((d.stateVersion||0) > stateVersion && d.updatedBy !== myUid){
+        stateVersion = d.stateVersion;
+        if(d.timer) timer = d.timer;
+        if(d.todos) todos = d.todos;
+        timerAuto = !!d.timerAuto; timerSets = d.timerSets || 0;
+        if(d.focusMinutes) focusMinutes = d.focusMinutes;
+        renderAll();
+      }
+    }, ()=>{}));
+
+    unsubs.push(roomRef.collection("events").orderBy("at").limitToLast(200).onSnapshot((snap)=>{
+      let changed = false;
+      snap.forEach((doc)=>{
+        if(seenEvents.has(doc.id)) return;
+        seenEvents.add(doc.id);
+        const ev = doc.data();
+        if(ev.kind === "chat" && ev.from !== myUid){
+          if(!messages.some(m=>m.id===doc.id)){
+            messages.push({id:doc.id, fromId:ev.from, name:ev.name||"ゲスト",
+              text:String(ev.text||"").slice(0,200), at:ev.at||Date.now()});
+            changed = true;
+          }
+        }else if(ev.kind === "stroke" && ev.stroke && (ev.at||0) > clearAt){
+          if(!strokes.some(st=>st.id===doc.id)){ strokes.push(ev.stroke); changed = true; }
+        }else if(ev.kind === "clear"){
+          if((ev.at||0) > clearAt){ clearAt = ev.at; strokes = strokes.filter(st=>(st.at||0) > clearAt); changed = true; }
+        }else if(ev.kind === "reaction" && ev.from !== myUid && (ev.at||0) > joinAt){
+          showReaction(String(ev.emoji||"👍").slice(0,4));
+        }
+      });
+      messages.sort((a,b)=>a.at-b.at); messages = messages.slice(-100);
+      strokes = strokes.slice(-300);
+      if(changed){ renderChat(); drawBoard(); }
+    }, ()=>{}));
+
+    unsubs.push(roomRef.collection("signals").where("to","==",myUid).onSnapshot((snap)=>{
+      snap.forEach((doc)=>{
+        if(seenSignals.has(doc.id)) return;
+        seenSignals.add(doc.id);
+        const sig = doc.data();
+        if(Date.now() - (sig.at||0) < 120000) handleSignal(sig);
+        doc.ref.delete().catch(()=>{});
+      });
+    }, ()=>{}));
+    renderSeats();
+  }catch(err){
+    fsReady = false;
+    fsError = (err && err.code) || String(err && err.message || err);
+    showFsNotice();
+  }
+}
+function showFsNotice(){
+  if(fsError && fsError.includes("permission")){
+    showMediaError("Firestoreのルール貼り替えがまだみたい。部屋には入れてるけど、友達とつながるにはルール更新が必要だよ。");
+  }else if(fsError){
+    showMediaError("接続の準備で問題が起きたみたい（" + fsError + "）。部屋には入れてるよ。ネットを確認して開き直してみてね。");
+  }
+}
+
 
 async function join(){
   if(joining) return;
-  const name = $("name").value.trim();
-  if(!name){ $("name").value = autoName(); }
-  if(!$("name").value.trim()){
-    $("nameError").textContent = "名前を入れてね";
-    $("nameError").classList.remove("hidden");
-    return;
-  }
-  $("nameError").classList.add("hidden");
+  if(!$("name").value.trim()) $("name").value = autoName();
   if(!codeReady()){
     $("codeError").textContent = "部屋IDは英数字と - _ で2〜32文字だよ。例：my-study-room9";
     $("codeError").classList.remove("hidden");
     return;
   }
-  if(typeof Peer === "undefined"){
-    $("codeError").textContent = "接続の準備ができなかったみたい。ネットを確認して、ページを開き直してみてね。";
-    $("codeError").classList.remove("hidden");
-    return;
-  }
+  $("nameError").classList.add("hidden");
+  $("codeError").classList.add("hidden");
   roomCode = normalizeRoomId($("roomCode").value);
-  joining = true;
-  $("joinBtn").disabled = true;
-  $("joinBtn").textContent = "入室中…";
   try{
-    localStorage.setItem("study-room-name", name);
+    localStorage.setItem("study-room-name", $("name").value.trim());
     localStorage.setItem("study-room-code", roomCode);
   }catch(e){}
-
+  // Enter the room immediately. Firestore connection and camera/mic
+  // start in the background, so this screen can never get stuck.
+  inRoom = true; joinAt = Date.now();
+  myPeerId = "me-" + mySession;
+  isHost = false;
+  $("myGoal").value = myGoal();
+  roster = [myPresence()];
+  messages = [{id:"welcome",fromId:"system",name:"お知らせ",
+    text:"部屋に入ったよ。招待文を友達に送って、同じ部屋IDで入ってもらってね",at:Date.now()}];
+  todos = []; strokes = []; timerSets = 0; stateVersion = 0; clearAt = 0;
+  timer = {mode:"focus",durationSec:1500,endsAt:null,remainingSec:1500,running:false};
+  enterRoom(true, true);
+  connectFirestore();
   if(previewStream){ previewStream.getTracks().forEach(t=>t.stop()); previewStream=null; }
-  localStream = await acquireMedia(wantCam, wantMic);
-  const hasCam = !!(localStream && localStream.getVideoTracks().length);
-  const hasMic = !!(localStream && localStream.getAudioTracks().length);
-  camOn = hasCam && wantCam; micOn = hasMic && wantMic;
-  if(localStream){
-    localStream.getVideoTracks().forEach(t=>{t.enabled = wantCam;});
-    localStream.getAudioTracks().forEach(t=>{t.enabled = wantMic;});
-  }
-
-  const sleep = (ms) => new Promise(r=>setTimeout(r, ms));
-  const tryOpen = (id) => new Promise((resolve)=>{
-    let done = false;
-    const p = new Peer(id, peerOptions());
-    const finish = (v)=>{ if(done) return; done = true; clearTimeout(timerId); resolve(v); };
-    const timerId = setTimeout(()=>{ try{p.destroy();}catch(e){} finish({ok:false,type:"timeout"}); }, 15000);
-    p.on("open", (openedId)=>finish({ok:true, peer:p, id:openedId}));
-    p.on("error", (err)=>{ try{p.destroy();}catch(e){} finish({ok:false,type:err && err.type}); });
-  });
-
-  // First person with this ID becomes the host; if the ID is taken, join as guest.
-  // If the taken ID belongs to a stale/zombie peer (e.g. a tab that already left)
-  // or the data connection cannot be established, retry: the stale ID usually
-  // frees up within a few seconds, and then this device becomes the host.
-  const requestedCode = roomCode;
-  const codeCandidates = [requestedCode];
-  for(let n=2;n<=4;n++){
-    const c = (requestedCode + "-" + n).slice(0,32);
-    if(validRoomId(c)) codeCandidates.push(c);
-  }
-  let joined = false;
-  for(let ci=0; ci<codeCandidates.length && !joined; ci++){
-    roomCode = codeCandidates[ci];
-    const hostId = HOST_PREFIX + roomCode;
-    const rounds = ci === 0 ? 4 : 2;
-    for(let round=1; round<=rounds && !joined; round++){
-      if(round > 1 || ci > 0){
-        $("joinBtn").textContent = "つないでいるよ…（" + round + "回目）";
-        await sleep(1500 * round);
-      }
-      const hostResult = await tryOpen(hostId);
-      if(hostResult.ok){
-        isHost = true;
-        peer = hostResult.peer; myPeerId = hostResult.id;
-        setupPeerEvents();
-        $("myGoal").value = myGoal();
-        roster = [myPresence()];
-        messages = [{id:Date.now(),fromId:"system",name:"お知らせ",text:"部屋ができたよ。招待文を友達に送ってね",at:Date.now()}];
-        todos = []; strokes = []; timerSets = 0;
-        timer = {mode:"focus",durationSec:1500,endsAt:null,remainingSec:1500,running:false};
-        enterRoom(hasCam, hasMic);
-        if(roomCode !== requestedCode){
-          showMediaError("「" + requestedCode + "」は前の部屋が残っていたので、「" + roomCode + "」で新しい部屋を作ったよ。友達にはこのIDを教えてね。");
-          try{ localStorage.setItem("study-room-code", roomCode); $("roomCode").value = roomCode; }catch(e){}
-        }
-        joined = true;
-        break;
-      }
-      if(hostResult.type !== "unavailable-id"){
-        // Network/server hiccup: wait and retry instead of failing immediately.
-        continue;
-      }
-      // ID is taken: try to join that room as a guest.
-      isHost = false;
-      const guestId = HOST_PREFIX + roomCode + "-g" + Math.random().toString(36).slice(2,10);
-      const guestResult = await tryOpen(guestId);
-      if(!guestResult.ok) continue;
-      peer = guestResult.peer; myPeerId = guestResult.id;
-      setupPeerEvents();
-      $("myGoal").value = myGoal();
-      const ok = await new Promise((resolve)=>{
-        const conn = peer.connect(hostId, {reliable:true});
-        hostConn = conn;
-        let settled = false;
-        let helloTimer = null;
-        const finish = (v)=>{ if(settled) return; settled = true; clearTimeout(failTimer); if(helloTimer) clearInterval(helloTimer); resolve(v); };
-        const failTimer = setTimeout(()=>finish(false), 12000);
-        const sendHello = ()=>{ try{ conn.send({type:"hello", presence: myPresence()}); }catch(e){} };
-        conn.on("open", ()=>{
-          sendHello();
-          // Re-send hello until the host answers with a sync.
-          helloTimer = setInterval(sendHello, 2000);
-        });
-        conn.on("data", (msg)=>{
-          if(msg && msg.type === "reaction"){ showReaction(msg.emoji); return; }
-          if(msg && msg.type === "sync"){
-            if(!settled){
-              enterRoom(hasCam, hasMic);
-              finish(true);
-            }
-            applySync(msg);
-          }
-        });
-        conn.on("close", ()=>{
-          if(settled) showMediaError("最初に入った人が出たので、部屋が終わったよ。もう一度入ると新しい部屋ができるよ。");
-          else finish(false);
-        });
-        conn.on("error", ()=>finish(false));
-        peer.on("error", (err)=>{
-          if(err && err.type === "peer-unavailable") finish(false);
-        });
-      });
-      if(ok){ joined = true; break; }
-      // Guest connection failed: the host ID is probably stale. Clean up and
-      // retry becoming the host (next round), instead of showing an error.
-      try{ if(hostConn) hostConn.close(); }catch(e){}
-      hostConn = null;
-      try{ peer.destroy(); }catch(e){}
-      peer = null; myPeerId = "";
+  acquireMedia(wantCam, wantMic).then((stream)=>{
+    if(!inRoom){ if(stream) stream.getTracks().forEach(t=>t.stop()); return; }
+    localStream = stream;
+    const hasCam = !!(stream && stream.getVideoTracks().length);
+    const hasMic = !!(stream && stream.getAudioTracks().length);
+    camOn = hasCam && wantCam; micOn = hasMic && wantMic;
+    if(stream){
+      stream.getVideoTracks().forEach(t=>{t.enabled = wantCam;});
+      stream.getAudioTracks().forEach(t=>{t.enabled = wantMic;});
     }
-  }
-  if(!joined){
-    roomCode = requestedCode;
-    return joinFailed("部屋につながれなかったよ。ネットを確認して、もう一度「部屋に入る」を押してみてね。");
-  }
+    if((wantCam && !hasCam) || (wantMic && !hasMic))
+      showMediaError("カメラかマイクが使えなかったよ。許可を確認して、下のボタンからもう一度ためせるよ。");
+    // Attach tracks to any peer connections already created.
+    for(const call of calls.values()){
+      const senders = call.peerConnection.getSenders();
+      const at = stream && stream.getAudioTracks()[0];
+      const vt = stream && stream.getVideoTracks()[0];
+      if(at && senders[0]) senders[0].replaceTrack(at).catch(()=>{});
+      if(vt && senders[1]) senders[1].replaceTrack(vt).catch(()=>{});
+    }
+    updateControlButtons(); pushPresence(); renderSeats();
+  });
 }
-function joinFailed(text){
-  joining = false;
-  $("joinBtn").disabled = false;
-  refreshLobby();
-  $("codeError").textContent = text;
-  $("codeError").classList.remove("hidden");
-  isHost = false; hostConn = null; myPeerId = "";
-  if(peer){ try{peer.destroy();}catch(e){} peer = null; }
-  if(localStream){ localStream.getTracks().forEach(t=>t.stop()); localStream = null; }
-}
+function joinFailed(text){ /* no longer used: joining never blocks */ }
 function enterRoom(hasCam, hasMic){
   joining = false;
   $("lobby").classList.add("hidden");
   $("room").classList.remove("hidden");
   $("chipCode").textContent = roomCode;
   $("aloneCode").textContent = roomCode;
-  if((wantCam && !hasCam) || (wantMic && !hasMic)){
-    showMediaError("カメラかマイクが使えなかったよ。許可を確認して、下のボタンからもう一度ためせるよ。");
-  }
   updateControlButtons();
-  renderSeats(); renderChat(); renderTimer();
+  renderAll();
   startSpeakingLoop(); startTimerLoop();
 }
 $("joinBtn").addEventListener("click", join);
@@ -731,7 +760,7 @@ function renderSeats(){
   seats.querySelectorAll(".seat").forEach(fig=>fig.addEventListener("click",()=>{
     pinnedId = pinnedId === fig.dataset.seat ? "" : fig.dataset.seat; renderSeats();
   }));
-  $("qualityLabel").textContent = "接続中：" + list.length + "人 ・ " + (isHost ? "あなたが最初の入室者" : "部屋につながってるよ");
+  $("qualityLabel").textContent = "接続中：" + list.length + "人 ・ " + (fsReady ? "Firestoreにつながってるよ" : "接続を準備中…（部屋には入れてるよ）");
   // Attach streams after building DOM.
   for(const p of list){
     const fig = seats.querySelector('[data-seat="'+CSS.escape(p.id)+'"]');
@@ -790,13 +819,13 @@ function renderTimer(){
         localStorage.setItem("study-focus-record", JSON.stringify({date:today,minutes:mins}));
       }catch(e){}
     }
-    if(isHost){
+    if(roster.length <= 1 || [...roster.map(p=>p.id)].sort()[0] === myPeerId){
       if(timer.mode === "focus") timerSets++;
       if(timerAuto){
         if(timer.mode === "focus") applyTimerCommand("start","break",300);
         else applyTimerCommand("start","focus",focusMinutes*60);
       } else applyTimerCommand("finish");
-      hostSyncAll();
+      renderAll(); writeState();
     }
   }
 }
@@ -842,7 +871,6 @@ $("chatClose").addEventListener("click", ()=>$("chatMobile").classList.remove("o
 $("goalUpdate").addEventListener("click", ()=>{
   $("goal").value = $("myGoal").value;
   sendToHost({type:"presence", presence: myPresence()});
-  if(isHost) hostSyncAll();
 });
 
 // ---------- controls ----------
@@ -867,16 +895,13 @@ async function addTracks(stream){
   const merged = new MediaStream([...(localStream?localStream.getTracks():[]), ...stream.getTracks()]);
   localStream = merged;
   for(const call of calls.values()){
+    const senders = call.peerConnection.getSenders();
     for(const track of stream.getTracks()){
-      const sender = call.peerConnection?.getSenders().find(s=>s.track && s.track.kind===track.kind);
+      const sender = track.kind === "audio" ? senders[0] : senders[1];
       if(sender) sender.replaceTrack(track).catch(()=>{});
-      else if(call.peerConnection) call.peerConnection.addTrack(track, merged);
     }
   }
-  // Re-call peers we had no media for.
-  for(const p of roster){
-    if(p.id!==myPeerId && myPeerId<p.id && !calls.has(p.id)) callPeer(p.id);
-  }
+  ensureCalls();
   renderSeats();
 }
 $("micBtn").addEventListener("click", async ()=>{
@@ -904,7 +929,7 @@ function stopSharing(){
   if(screenTrack){ screenTrack.stop(); screenTrack = null; }
   const camTrack = localStream ? (localStream.getVideoTracks()[0] || null) : null;
   for(const call of calls.values()){
-    const sender = call.peerConnection?.getSenders().find(s=>s.track && s.track.kind==="video");
+    const sender = call.peerConnection.getSenders()[1];
     if(sender) sender.replaceTrack(camTrack).catch(()=>{});
   }
   sharing = false; updateControlButtons(); pushPresence();
@@ -918,9 +943,8 @@ $("shareBtn").addEventListener("click", async ()=>{
     screenTrack = track;
     track.onended = stopSharing;
     for(const call of calls.values()){
-      const sender = call.peerConnection?.getSenders().find(s=>s.track && s.track.kind==="video");
+      const sender = call.peerConnection.getSenders()[1];
       if(sender) sender.replaceTrack(track).catch(()=>{});
-      else if(call.peerConnection) call.peerConnection.addTrack(track, display);
     }
     sharing = true; updateControlButtons(); pushPresence(); renderSeats();
   }catch(e){
@@ -1065,9 +1089,8 @@ $("board").addEventListener("pointermove",(e)=>{
 $("board").addEventListener("pointerup",()=>{
   if(!drawing) return; const st=drawing; drawing=null;
   sendToHost({type:"stroke",stroke:st});
-  if(isHost) hostSyncAll();
 });
-$("boardClear").addEventListener("click",()=>{ sendToHost({type:"stroke",clear:true}); if(isHost) hostSyncAll(); });
+$("boardClear").addEventListener("click",()=>{ sendToHost({type:"stroke",clear:true}); });
 $("pipBtn").addEventListener("click",async()=>{
   const v=document.querySelector(".seat video");
   try{
@@ -1077,23 +1100,29 @@ $("pipBtn").addEventListener("click",async()=>{
   }catch(e){ showMediaError("小窓表示ができなかったよ。"); }
 });
 
+
 $("leaveBtn").addEventListener("click", ()=>{
-  sendToHost({type:"leave"});
+  inRoom = false;
+  if(heartbeatTimer) clearInterval(heartbeatTimer);
+  unsubs.forEach(u=>{ try{u();}catch(e){} }); unsubs = [];
+  if(fsReady && roomRef && myUid)
+    roomRef.collection("participants").doc(myUid).delete().catch(()=>{});
+  fsReady = false; roomRef = null;
   for(const call of calls.values()){ try{call.close();}catch(e){} }
-  calls.clear(); remoteStreams.clear();
-  if(hostConn){ try{hostConn.close();}catch(e){} hostConn = null; }
-  for(const conn of dataConns.values()){ try{conn.close();}catch(e){} }
-  dataConns.clear();
-  if(peer){ try{peer.destroy();}catch(e){} peer = null; }
+  calls.clear(); remoteStreams.clear(); peerSessions.clear(); iceQueues.clear();
+  seenEvents.clear(); seenSignals.clear();
   if(localStream){ localStream.getTracks().forEach(t=>t.stop()); localStream = null; }
   if(screenTrack){ screenTrack.stop(); screenTrack = null; }
-  sharing = false; isHost = false; roster = []; messages = []; todos=[]; strokes=[]; stopAmbience();
+  sharing = false; roster = []; messages = []; todos=[]; strokes=[]; stopAmbience();
   $("room").classList.add("hidden");
   $("lobby").classList.remove("hidden");
   $("joinBtn").disabled = false;
   refreshLobby();
 });
-window.addEventListener("beforeunload", ()=>{ sendToHost({type:"leave"}); });
+window.addEventListener("beforeunload", ()=>{
+  if(fsReady && roomRef && myUid)
+    roomRef.collection("participants").doc(myUid).delete().catch(()=>{});
+});
 </script>
 </body>
 </html>
