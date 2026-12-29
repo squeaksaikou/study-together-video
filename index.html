@@ -126,6 +126,10 @@ input[type=range]{accent-color:var(--accent)}
 #preview{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:1rem;background:#121833;transform:scaleX(-1)}
 .badge-dot{background:var(--danger);color:#fff;border-radius:999px;font-size:.65rem;padding:.05rem .4rem;vertical-align:top}
 @media(min-width:768px){#chatToggleBtn{display:none}}
+#debugPanel{background:rgba(10,14,32,.95);border-radius:1rem;padding:.7rem .9rem;margin:0 1rem .4rem;font-size:.72rem;line-height:1.55}
+#debugPanel summary{font-weight:800;cursor:pointer;font-size:.82rem}
+#debugLog{white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,Menlo,monospace;max-height:11rem;overflow-y:auto;margin:.5rem 0 0;color:#cfe3ff}
+#debugSummary{white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,Menlo,monospace;margin:.4rem 0 0;color:#ffe1b3}
 </style>
 </head>
 <body>
@@ -192,6 +196,11 @@ input[type=range]{accent-color:var(--accent)}
     </div>
   </header>
   <button id="soundBtn" class="hidden" type="button">🔊 タップして友達の音を出す</button>
+  <details id="debugPanel" open>
+    <summary>🔍 接続の状態（映らない・聞こえないときはこの画面をスクショして送ってね）</summary>
+    <p id="debugSummary">準備中…</p>
+    <p id="debugLog"></p>
+  </details>
   <div id="mediaError" class="hidden"><span id="mediaErrorText"></span><button class="btn" id="mediaErrorClose" type="button" style="padding:.2rem .6rem">✕</button></div>
   <main>
     <div id="seatsWrap">
@@ -269,6 +278,16 @@ input[type=range]{accent-color:var(--accent)}
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
+const APP_VERSION = "2026-12-28-v4";
+const debugLines = [];
+function dlog(msg){
+  const line = new Date().toLocaleTimeString("ja-JP",{hour12:false}) + " " + msg;
+  debugLines.push(line); if(debugLines.length > 40) debugLines.shift();
+  const el = $("debugLog"); if(el) el.textContent = debugLines.join("\n");
+  try{ console.log("[study]", msg); }catch(e){}
+}
+window.addEventListener("error", (e)=>dlog("JSエラー: " + (e.message || e.type)));
+window.addEventListener("unhandledrejection", (e)=>dlog("Promiseエラー: " + ((e.reason && (e.reason.name + " " + e.reason.message)) || e.reason)));
 const FIREBASE_CONFIG = {apiKey: "AIzaSyDwySkzZHuGsHWwseK3BbSXn14jfq28fU8",
   authDomain: "web-c13a3.firebaseapp.com",
   projectId: "web-c13a3",
@@ -279,7 +298,12 @@ const FIREBASE_CONFIG = {apiKey: "AIzaSyDwySkzZHuGsHWwseK3BbSXn14jfq28fU8",
 // 無料の公開TURN（PeerJS / OpenRelay）も入れる。映像・音声は暗号化されたまま中継される。
 let ICE_SERVERS = [
   {urls:["stun:stun.l.google.com:19302","stun:stun1.l.google.com:19302","stun:stun2.l.google.com:19302"]},
-  {urls:["turn:eu-0.turn.peerjs.com:3478","turn:us-0.turn.peerjs.com:3478"], username:"peerjs", credential:"peerjsp"},
+  {urls:["turn:eu-0.turn.peerjs.com:3478","turn:us-0.turn.peerjs.com:3478",
+         "turn:eu-0.turn.peerjs.com:3478?transport=tcp","turn:us-0.turn.peerjs.com:3478?transport=tcp"],
+   username:"peerjs", credential:"peerjsp"},
+  {urls:["turn:openrelay.metered.ca:80","turn:openrelay.metered.ca:443",
+         "turn:openrelay.metered.ca:443?transport=tcp","turns:openrelay.metered.ca:443?transport=tcp"],
+   username:"openrelayproject", credential:"openrelayprojectsecret"},
 ];
 async function buildIceServers(){
   try{
@@ -395,13 +419,25 @@ async function acquireMedia(cam, mic){
   if(!cam && !mic) return null;
   const videoC = {width:{ideal:640},height:{ideal:480},frameRate:{ideal:24,max:30},facingMode:"user"};
   const audioC = {echoCancellation:true,noiseSuppression:true,autoGainControl:true};
+  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    dlog("getUserMediaが使えない（安全な接続じゃない可能性）"); return null;
+  }
   try{
-    return await navigator.mediaDevices.getUserMedia({video: cam ? videoC : false, audio: mic ? audioC : false});
-  }catch(e){}
+    const st = await navigator.mediaDevices.getUserMedia({video: cam ? videoC : false, audio: mic ? audioC : false});
+    dlog("カメラ/マイク取得OK: " + st.getTracks().map(t=>t.kind).join(","));
+    return st;
+  }catch(e){ dlog("カメラ/マイク取得失敗1: " + e.name + " " + e.message); }
+  // 条件をゆるめて再挑戦（端末によっては細かい条件で失敗する）
+  try{
+    const st = await navigator.mediaDevices.getUserMedia({video: !!cam, audio: !!mic});
+    dlog("ゆるい条件で取得OK: " + st.getTracks().map(t=>t.kind).join(","));
+    return st;
+  }catch(e){ dlog("カメラ/マイク取得失敗2: " + e.name + " " + e.message); }
   // 片方だけ許可された場合でも、もう片方を別々に取り直して合体させる
   const tracks = [];
-  if(cam){ try{ tracks.push(...(await navigator.mediaDevices.getUserMedia({video:videoC,audio:false})).getTracks()); }catch(e){} }
-  if(mic){ try{ tracks.push(...(await navigator.mediaDevices.getUserMedia({video:false,audio:audioC})).getTracks()); }catch(e){} }
+  if(cam){ try{ tracks.push(...(await navigator.mediaDevices.getUserMedia({video:true,audio:false})).getTracks()); }catch(e){ dlog("カメラだけ取得失敗: " + e.name); } }
+  if(mic){ try{ tracks.push(...(await navigator.mediaDevices.getUserMedia({video:false,audio:true})).getTracks()); }catch(e){ dlog("マイクだけ取得失敗: " + e.name); } }
+  if(tracks.length) dlog("片方だけ取得OK: " + tracks.map(t=>t.kind).join(","));
   return tracks.length ? new MediaStream(tracks) : null;
 }
 function showMediaError(text){
@@ -516,8 +552,9 @@ function playMedia(el){
   if(!el || !el.srcObject) return;
   const pr = el.play();
   if(pr && pr.catch) pr.catch((err)=>{
+    dlog("再生が止められた: " + el.tagName + " " + (err && err.name));
     // 自動再生が止められたら、タップで音を出せるボタンを出す
-    if(err && err.name === "NotAllowedError" && el.tagName === "AUDIO")
+    if(err && err.name === "NotAllowedError")
       $("soundBtn").classList.remove("hidden");
   });
 }
@@ -537,24 +574,33 @@ document.addEventListener("pointerdown", ()=>{
 }, true);
 
 function attachLocalTracks(entry){
-  // 戻り値: 空だった送信枠に新しくトラックが入ったら true（再交渉の合図）
-  let filled = false;
+  // 自分のトラックを相手への接続に載せる。戻り値: 新しく載せたら true
+  const pc = entry.peerConnection;
+  let added = false;
   const at = localStream && localStream.getAudioTracks()[0];
   const vt = screenTrack || (localStream && localStream.getVideoTracks()[0]);
-  if(entry.audioTr && entry.audioTr.sender.track !== (at || null)){
-    if(!entry.audioTr.sender.track && at) filled = true;
-    entry.audioTr.sender.replaceTrack(at || null).catch(()=>{});
+  const senders = pc.getSenders();
+  const aSender = senders.find(sd=>sd.track && sd.track.kind === "audio") || entry.audioSender;
+  const vSender = senders.find(sd=>sd.track && sd.track.kind === "video") || entry.videoSender;
+  if(at && !aSender){ entry.audioSender = pc.addTrack(at, localStream); added = true; }
+  else if(aSender && aSender.track !== (at || null)){
+    if(!aSender.track && at) added = true;
+    aSender.replaceTrack(at || null).catch((e)=>dlog("音声差し替え失敗: " + e.name));
+    entry.audioSender = aSender;
   }
-  if(entry.videoTr && entry.videoTr.sender.track !== (vt || null)){
-    if(!entry.videoTr.sender.track && vt) filled = true;
-    entry.videoTr.sender.replaceTrack(vt || null).catch(()=>{});
+  if(vt && !vSender){ entry.videoSender = pc.addTrack(vt, localStream || new MediaStream([vt])); added = true; }
+  else if(vSender && vSender.track !== (vt || null)){
+    if(!vSender.track && vt) added = true;
+    vSender.replaceTrack(vt || null).catch((e)=>dlog("映像差し替え失敗: " + e.name));
+    entry.videoSender = vSender;
   }
-  return filled;
+  if(added) dlog("自分のトラックを接続に載せた（音声:" + !!at + " 映像:" + !!vt + "）");
+  return added;
 }
 function attachLocalToAll(renegotiate){
   for(const [id, entry] of calls){
-    const filled = attachLocalTracks(entry);
-    if(renegotiate && filled) negotiate(id);
+    const added = attachLocalTracks(entry);
+    if(renegotiate && added) negotiate(id);
   }
 }
 
@@ -562,13 +608,15 @@ function ensurePC(otherId){
   const existing = calls.get(otherId);
   if(existing) return existing.peerConnection;
   const pc = new RTCPeerConnection({iceServers: ICE_SERVERS, iceCandidatePoolSize: 4, bundlePolicy: "max-bundle"});
-  const entry = {peerConnection: pc, audioTr: null, videoTr: null,
+  const entry = {peerConnection: pc, audioSender: null, videoSender: null,
     polite: myUid > otherId,           // 大きいuid側が衝突時に引く（perfect negotiation）
     makingOffer: false, ignoreOffer: false, pendingNegotiation: false,
     lastOfferAt: 0, lastRestartReqAt: 0, restartTimer: null, createdAt: Date.now(),
     close: ()=>{ if(entry.restartTimer) clearTimeout(entry.restartTimer); try{pc.close();}catch(e){} }};
   calls.set(otherId, entry);
+  dlog("接続を作成: 相手=" + otherId.slice(0,6) + " polite=" + (myUid > otherId));
   pc.ontrack = (e)=>{
+    dlog("相手のトラック受信: " + e.track.kind + " muted=" + e.track.muted);
     let stream = remoteStreams.get(otherId);
     if(!stream){ stream = new MediaStream(); remoteStreams.set(otherId, stream); }
     if(!stream.getTracks().some(t=>t.id===e.track.id)) stream.addTrack(e.track);
@@ -578,10 +626,17 @@ function ensurePC(otherId){
     renderSeats(); playAllMedia();
   };
   pc.onicecandidate = (e)=>{
-    if(e.candidate) sendSignal(otherId, "ice", JSON.stringify(e.candidate));
+    if(e.candidate){
+      const m = / typ (\w+)/.exec(e.candidate.candidate || "");
+      entry.candTypes = entry.candTypes || new Set();
+      if(m && !entry.candTypes.has(m[1])){ entry.candTypes.add(m[1]); dlog("ICE候補: " + m[1]); }
+      sendSignal(otherId, "ice", JSON.stringify(e.candidate));
+    }else dlog("ICE候補の収集おわり");
   };
+  pc.onicecandidateerror = (e)=>dlog("ICE候補エラー: " + (e.url || "") + " " + (e.errorCode || "") + " " + (e.errorText || ""));
   pc.onnegotiationneeded = ()=>negotiate(otherId);
   const onState = ()=>{
+    dlog("接続状態: " + pc.connectionState + " / ICE: " + pc.iceConnectionState + " / signaling: " + pc.signalingState);
     renderSeats();
     const st = pc.connectionState;
     if(st === "connected" || st === "completed"){
@@ -599,8 +654,6 @@ function ensurePC(otherId){
     else if(pc.iceConnectionState === "disconnected") scheduleRestart(otherId, 4000);
     renderSeats();
   };
-  entry.audioTr = pc.addTransceiver("audio", {direction:"sendrecv"});
-  entry.videoTr = pc.addTransceiver("video", {direction:"sendrecv"});
   attachLocalTracks(entry);
   return pc;
 }
@@ -625,19 +678,20 @@ async function negotiate(otherId, iceRestart){
     attachLocalTracks(entry);
     await pc.setLocalDescription(await pc.createOffer(iceRestart ? {iceRestart:true} : undefined));
     entry.lastOfferAt = Date.now();
+    dlog("offer送信" + (iceRestart ? "（ICE再起動）" : ""));
     sendSignal(otherId, "offer", JSON.stringify(pc.localDescription));
-  }catch(e){
+  }catch(e){ dlog("offer作成失敗: " + e.name + " " + e.message);
   }finally{
     entry.makingOffer = false;
     if(entry.pendingNegotiation){ entry.pendingNegotiation = false; negotiate(otherId); }
   }
 }
 function sendSignal(to, type, data){
-  if(!fsReady || !roomRef) return;
+  if(!fsReady || !roomRef){ dlog("シグナル送れず（Firestore未接続）: " + type); return; }
   roomRef.collection("signals").add({
     from: myUid, to, type, data: String(data).slice(0,20000),
     fromSession: mySession, toSession: peerSessions.get(to) || "",
-    at: Date.now()}).catch(()=>{});
+    at: Date.now()}).catch((e)=>dlog("シグナル送信失敗: " + type + " " + (e.code || e.message)));
 }
 function handleSignal(sig){
   const from = sig.from;
@@ -654,6 +708,7 @@ async function handleSignalNow(sig){
   await iceReady;
   const pc = ensurePC(from);
   const entry = calls.get(from);
+  dlog("シグナル受信: " + sig.type);
   try{
     if(sig.type === "offer"){
       const collision = entry.makingOffer || pc.signalingState !== "stable";
@@ -664,6 +719,7 @@ async function handleSignalNow(sig){
       await flushIce(from, pc);
       attachLocalTracks(entry); // answerに自分の映像・音声の枠を確実に入れる
       await pc.setLocalDescription(await pc.createAnswer());
+      dlog("answer送信");
       sendSignal(from, "answer", JSON.stringify(pc.localDescription));
     }else if(sig.type === "answer"){
       if(pc.signalingState === "have-local-offer"){
@@ -677,13 +733,15 @@ async function handleSignalNow(sig){
     }else if(sig.type === "restart-request"){
       negotiate(from, true);
     }
-  }catch(e){}
+  }catch(e){ dlog("シグナル処理失敗: " + sig.type + " " + e.name + " " + e.message); }
 }
 async function flushIce(from, pc){
   const q = iceQueues.get(from) || []; iceQueues.delete(from);
   for(const c of q) await pc.addIceCandidate(c).catch(()=>{});
 }
+let mediaAttemptDone = false;
 function ensureCalls(){
+  if(!mediaAttemptDone && Date.now() - joinAt < 8000) return; // 先にカメラ/マイクを取ってから接続する
   for(const p of roster){
     if(p.id === myPeerId || p.id === myUid) continue;
     const isNew = !calls.has(p.id);
@@ -726,12 +784,14 @@ async function connectFirestore(){
     if(!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
     db = firebase.firestore();
     const cred = await firebase.auth().signInAnonymously();
+    dlog("FirestoreログインOK");
     myUid = cred.user.uid;
     myPeerId = myUid;
     await iceReady;
     roomRef = db.collection("studyRooms").doc(roomCode);
     await roomRef.set({createdAtMs: Date.now()}, {merge:true});
     fsReady = true; fsError = "";
+    dlog("Firestore接続OK（部屋ドキュメント書き込み成功）");
     writePresence();
     heartbeatTimer = setInterval(()=>{ if(inRoom) writePresence(); }, 5000);
     startWatchdog();
@@ -809,6 +869,7 @@ async function connectFirestore(){
     }, ()=>{}));
     renderSeats();
   }catch(err){
+    dlog("Firestore接続失敗: " + ((err && err.code) || "") + " " + ((err && err.message) || err));
     fsReady = false;
     fsError = (err && err.code) || String(err && err.message || err);
     showFsNotice();
@@ -840,7 +901,7 @@ async function join(){
   }catch(e){}
   // Enter the room immediately. Firestore connection and camera/mic
   // start in the background, so this screen can never get stuck.
-  inRoom = true; joinAt = Date.now();
+  inRoom = true; joinAt = Date.now(); mediaAttemptDone = false;
   camOn = false; micOn = false; // メディアが取れるまではOFFとして伝える（「映像を待ってる」防止）
   myPeerId = "me-" + mySession;
   isHost = false;
@@ -851,9 +912,13 @@ async function join(){
   todos = []; strokes = []; timerSets = 0; stateVersion = 0; clearAt = 0;
   timer = {mode:"focus",durationSec:1500,endsAt:null,remainingSec:1500,running:false};
   enterRoom(true, true);
+  dlog("入室: 部屋ID=" + roomCode + " version=" + APP_VERSION);
+  dlog("端末: " + navigator.userAgent.slice(0,90));
+  setTimeout(()=>{ if(!mediaAttemptDone){ mediaAttemptDone = true; dlog("メディア待ちタイムアウト→接続開始"); ensureCalls(); } }, 8000);
   connectFirestore();
   const reuse = previewStream; previewStream = null;
   (reuse ? Promise.resolve(reuse) : acquireMedia(wantCam, wantMic)).then((stream)=>{
+    mediaAttemptDone = true;
     if(!inRoom){ if(stream) stream.getTracks().forEach(t=>t.stop()); return; }
     localStream = stream;
     const hasCam = !!(stream && stream.getVideoTracks().length);
@@ -865,9 +930,9 @@ async function join(){
     }
     if((wantCam && !hasCam) || (wantMic && !hasMic))
       showMediaError("カメラかマイクが使えなかったよ。許可を確認して、下のボタンからもう一度ためせるよ。");
-    attachLocalToAll(true); // 空枠にトラックが入ったら再交渉して確実に送る
-    updateControlButtons(); pushPresence(); renderSeats();
-  });
+    attachLocalToAll(true);
+    updateControlButtons(); pushPresence(); renderSeats(); ensureCalls();
+  }).catch((e)=>{ mediaAttemptDone = true; dlog("メディア取得で例外: " + e.name + " " + e.message); ensureCalls(); });
 }
 function joinFailed(text){ /* no longer used: joining never blocks */ }
 function enterRoom(hasCam, hasMic){
@@ -878,7 +943,7 @@ function enterRoom(hasCam, hasMic){
   $("aloneCode").textContent = roomCode;
   updateControlButtons();
   renderAll();
-  startSpeakingLoop(); startTimerLoop();
+  startSpeakingLoop(); startTimerLoop(); startDebugLoop();
 }
 $("joinBtn").addEventListener("click", join);
 
@@ -926,13 +991,15 @@ function renderSeats(){
       el = {fig, video, audio, avatar, face, sub, tag, badge, tagHtml:"", badgeHtml:""};
       seatEls.set(p.id, el);
     }
-    seats.appendChild(el.fig); // 順番を保ちつつ要素は作り直さない
+    if(el.fig.parentNode !== seats) seats.appendChild(el.fig); // 要素を動かすと再生が止まる端末があるので動かさない
     el.fig.classList.toggle("pinned", pinnedId === p.id || !!p.sharing);
     el.face.style.background = avatarColor(p.id);
     el.face.textContent = (p.name || "?").slice(0,1);
     const stream = isMe ? localStream : remoteStreams.get(p.id);
     const vTrack = stream && stream.getVideoTracks().find(t=>t.readyState === "live");
-    const showVideo = !!(vTrack && (p.camOn || p.sharing));
+    const showVideo = isMe
+      ? !!(vTrack && (camOn || sharing))
+      : !!(vTrack && (p.camOn || p.sharing) && !vTrack.muted);
     if(el.video.srcObject !== (stream || null)) el.video.srcObject = stream || null;
     el.video.classList.toggle("hidden", !showVideo);
     el.video.classList.toggle("mirror", isMe && !p.sharing);
@@ -940,8 +1007,13 @@ function renderSeats(){
     if(showVideo && el.video.paused) playMedia(el.video);
     // 音声は映像と分けて常に出す（カメラOFFでも声が聞こえる）
     if(!isMe){
-      if(el.audio.srcObject !== (stream || null)) el.audio.srcObject = stream || null;
-      if(stream && stream.getAudioTracks().length && el.audio.paused) playMedia(el.audio);
+      const aTracks = stream ? stream.getAudioTracks() : [];
+      if(aTracks.length){
+        if(!el.audioStream || el.audioStream.getAudioTracks()[0] !== aTracks[0])
+          el.audioStream = new MediaStream(aTracks);
+        if(el.audio.srcObject !== el.audioStream) el.audio.srcObject = el.audioStream;
+        if(el.audio.paused) playMedia(el.audio);
+      }
     }else if(el.audio.srcObject){ el.audio.srcObject = null; }
     let subText = "";
     if(!showVideo){
@@ -971,6 +1043,33 @@ function renderSeats(){
   $("qualityLabel").textContent = "接続中：" + list.length + "人 ・ "
     + (fsReady ? "Firestoreにつながってるよ" : "接続を準備中…（部屋には入れてるよ）")
     + (states.length ? " ・ 友達と" + states[0] : (list.length>1 ? " ・ 友達とつながってるよ" : ""));
+}
+let debugTimer = null;
+function startDebugLoop(){
+  if(debugTimer) return;
+  debugTimer = setInterval(async ()=>{
+    const el = $("debugSummary"); if(!el || $("room").classList.contains("hidden")) return;
+    const lt = localStream ? localStream.getTracks().map(t=>t.kind + ":" + t.readyState + (t.enabled ? "" : ":OFF") + (t.muted ? ":muted" : "")).join(" ") : "なし";
+    let txt = "version=" + APP_VERSION + " 自分の映像/音声: " + lt + " camOn=" + camOn + " micOn=" + micOn
+      + "\nFirestore: " + (fsReady ? "OK" : "未接続 " + fsError) + " 参加者: " + roster.length + "人";
+    for(const [id, entry] of calls){
+      const pc = entry.peerConnection;
+      const rs = remoteStreams.get(id);
+      const rt = rs ? rs.getTracks().map(t=>t.kind + ":" + t.readyState + (t.muted ? ":muted" : "")).join(" ") : "なし";
+      let pair = "";
+      try{
+        const stats = await pc.getStats();
+        stats.forEach((r)=>{
+          if(r.type === "candidate-pair" && (r.nominated || r.selected) && r.state === "succeeded")
+            pair = " 経路OK 受信byte=" + (r.bytesReceived || 0) + " 送信byte=" + (r.bytesSent || 0);
+        });
+      }catch(e){}
+      txt += "\n相手" + id.slice(0,6) + ": 接続=" + pc.connectionState + " ICE=" + pc.iceConnectionState
+        + " signaling=" + pc.signalingState + " 相手トラック: " + rt + pair;
+    }
+    if(!calls.size) txt += "\n相手との接続: まだなし（友達が入ると始まるよ）";
+    el.textContent = txt;
+  }, 1500);
 }
 function renderChat(){
   const html = messages.length
@@ -1089,6 +1188,7 @@ async function addTracks(stream){
   renderSeats();
 }
 $("micBtn").addEventListener("click", async ()=>{
+  dlog("マイクボタン押下 micOn=" + micOn + " track=" + !!(localStream && localStream.getAudioTracks()[0]));
   const track = localStream && localStream.getAudioTracks()[0];
   if(track){ track.enabled = !track.enabled; micOn = track.enabled; }
   else{
@@ -1100,6 +1200,7 @@ $("micBtn").addEventListener("click", async ()=>{
   updateControlButtons(); pushPresence();
 });
 $("camBtn").addEventListener("click", async ()=>{
+  dlog("カメラボタン押下 camOn=" + camOn + " track=" + !!(localStream && localStream.getVideoTracks()[0]));
   if(sharing) return;
   const track = localStream && localStream.getVideoTracks()[0];
   if(track){ track.enabled = !track.enabled; camOn = track.enabled; }
